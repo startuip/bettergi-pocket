@@ -2,6 +2,7 @@ package com.bettergi.pocket.trigger
 
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import com.bettergi.pocket.capture.ScreenCaptureController
 import com.bettergi.pocket.input.ActionEmitter
@@ -39,15 +40,16 @@ class TriggerEngine(
         thread.quitSafely()
     }
 
+    // 识别任务可能在本帧处理结束后才完成。控制器统一在主线程派发手势。
+    private val emitter = object : ActionEmitter {
+        override fun emit(action: AutomationAction) {
+            if (running && !TaskGate.exclusiveRunning) actionController.execute(action)
+        }
+    }
+
     private val tickRunnable = object : Runnable {
         override fun run() {
             if (!running) return
-
-            // 地图追踪独占取帧。不取图、不丢帧，等它结束后再继续实时任务。
-            if (TaskGate.exclusiveRunning) {
-                handler.postDelayed(this, WAIT_CAPTURE_MS)
-                return
-            }
 
             val settings = settingsRepository.get()
             if (!settings.screenShareEnabled) {
@@ -60,22 +62,25 @@ class TriggerEngine(
                 return
             }
 
-            val enabled = features.filter { it.isEnabled(settings) }
-            val needFrame = enabled.any { it.needsFrame(settings) }
-
-            if (enabled.isEmpty()) {
-                captureController.discardLatestImages()
-                handler.postDelayed(this, TICK_INTERVAL_MS)
-                return
-            }
-
+            val started = SystemClock.uptimeMillis()
             try {
-                val emitter = BufferedActionEmitter()
+                // 保留窗口状态轮询。地图追踪仍然独占截图和点击。
+                val enabled = features.filter { it.isEnabled(settings) }
+                if (TaskGate.exclusiveRunning) {
+                    handler.postDelayed(this, WAIT_CAPTURE_MS)
+                    return
+                }
+                if (enabled.isEmpty()) {
+                    captureController.discardLatestImages()
+                    handler.postDelayed(this, TICK_INTERVAL_MS)
+                    return
+                }
+                val needFrame = enabled.any { it.needsFrame(settings) }
                 if (needFrame) {
                     val captured = captureController.acquireLatestBgr()
                     if (captured != null) {
-                        CaptureContent.fromBgr(captured.bgr, captured.width, captured.height).use { content ->
-                            val tick = FeatureTick(captured.width, captured.height, content)
+                        CaptureContent.fromBgr(captured.bgr, captured.width, captured.height, captured.sequence.toInt()).use { content ->
+                            val tick = FeatureTick(captured.width, captured.height, content, captured.fresh)
                             enabled.forEach { it.onTick(tick, settings, emitter) }
                         }
                     } else {
@@ -94,25 +99,13 @@ class TriggerEngine(
                         enabled.forEach { it.onTick(tick, settings, emitter) }
                     }
                 }
-                emitter.flushTo(actionController)
             } catch (e: Exception) {
                 Log.e(TAG, "recognize frame failed", e)
             }
 
-            handler.postDelayed(this, TICK_INTERVAL_MS)
-        }
-    }
-
-    private class BufferedActionEmitter : ActionEmitter {
-        private val pending = ArrayList<AutomationAction>(4)
-
-        override fun emit(action: AutomationAction) {
-            pending.add(action)
-        }
-
-        fun flushTo(controller: AutomationController) {
-            pending.forEach { controller.execute(it) }
-            pending.clear()
+            // 识别时间计入轮询周期；慢帧不追赶积压任务。
+            val elapsed = SystemClock.uptimeMillis() - started
+            if (running) handler.postDelayed(this, (TICK_INTERVAL_MS - elapsed).coerceAtLeast(16L))
         }
     }
 

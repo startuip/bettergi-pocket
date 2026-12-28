@@ -1,7 +1,11 @@
 package com.bettergi.pocket.pathing.vision
 
 import android.content.res.AssetManager
+import android.os.SystemClock
 import com.bettergi.pocket.feature.autoskip.AutoSkipFeature
+import com.bettergi.pocket.feature.autoskip.NARRATION_INTERVAL_MS
+import com.bettergi.pocket.feature.autoskip.findNarrationContinue
+import com.bettergi.pocket.feature.autoskip.hasTalkHistory
 import com.bettergi.pocket.feature.autoskip.isDialogueScene
 import com.bettergi.pocket.pathing.PathingLayout
 import com.bettergi.pocket.pathing.tp.BigMapUi
@@ -198,7 +202,7 @@ class PhoneHud(
             return PhoneHud(
                 referenceWidth = size.width,
                 referenceHeight = size.height,
-                paimon = gray("main_paimon.png"),
+                paimon = decodeGray(assets, "recognition/Common/main_paimon.png"),
                 mapClose = gray("map_close.png"),
                 mapSettings = gray("map_settings.png"),
                 panelClose = gray("map_panel_close.png"),
@@ -243,10 +247,19 @@ object Threshold {
 class DialogueReader(
     private val assets: RecognitionAssets,
 ) {
+    private var nextNarrationTap = 0L
+
     fun inDialogue(frame: Mat): Boolean = read(frame) { isDialogueScene(it, assets) }
 
     fun lastOption(frame: Mat): Pair<Int, Int>? = read(frame) { content ->
-        if (!isDialogueScene(content, assets)) return@read null
+        // 地图追踪独占取帧时常规自动对话暂停，这里也要处理黑屏旁白。
+        if (!hasTalkHistory(content, assets)) {
+            val now = SystemClock.elapsedRealtime()
+            if (now < nextNarrationTap) return@read null
+            val target = findNarrationContinue(content.captureRectArea) ?: return@read null
+            nextNarrationTap = now + NARRATION_INTERVAL_MS
+            return@read target.centerOnNativeCapture()
+        }
         val icon = assets.get(AutoSkipFeature.TASK_NAME, "ChatIcon", content.captureRectArea)
         content.findMulti(icon).maxByOrNull { it.y }?.centerOnNativeCapture()
     }

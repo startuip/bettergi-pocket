@@ -39,15 +39,18 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.widget.ImageViewCompat
+import androidx.core.view.doOnPreDraw
 import com.bettergi.pocket.R
 import com.bettergi.pocket.BuildConfig
 import com.bettergi.pocket.analytics.BaiduAnalytics
 import com.bettergi.pocket.bilibili.BilibiliSpaceOpener
 import com.bettergi.pocket.feature.autopick.AutoPickFeature
+import com.bettergi.pocket.feature.autoenter.EntryStatus
 import com.bettergi.pocket.feature.autoskip.AutoSkipEvents
 import com.bettergi.pocket.genshin.GenshinLaunchResult
 import com.bettergi.pocket.genshin.GenshinLauncher
@@ -115,6 +118,7 @@ class OverlayWindowController(
     private var transforming = false
     private var pendingCollapseOnOutside = false
     private var switchEnabled: SwitchCompat? = null
+    private var switchAutoEnter: SwitchCompat? = null
     private var switchAutoSkip: SwitchCompat? = null
     private var quickSkipChip: TextView? = null
     private var switchAutoPick: SwitchCompat? = null
@@ -149,9 +153,12 @@ class OverlayWindowController(
     private var logHandleParams: WindowManager.LayoutParams? = null
     private var logBodyParams: WindowManager.LayoutParams? = null
     private val logLines = ArrayDeque<LogLine>(MAX_LOG_LINES)
+    private val logFollow = LogFollowState()
+    private val drawLogs = Runnable { renderLog() }
     private var logWindowVisible = false
     private var passthroughDepth = 0
     private var talkingUntilMs: Long = 0L
+    private var entryStatus: EntryStatus? = null
     private val logTimeFormat = SimpleDateFormat("HH:mm:ss", Locale.CHINA)
     private val clearTalkingRunnable = Runnable { refreshStatus() }
     private val statusTick = object : Runnable {
@@ -176,9 +183,14 @@ class OverlayWindowController(
     }
 
     private val settingsListener: (TriggerSettings) -> Unit = { settings ->
+        if (!settings.screenShareEnabled || !settings.autoEnterGameEnabled) {
+            if (entryStatus != null) appendLog(if (settings.screenShareEnabled) "自动进入已关闭" else "屏幕共享已停止")
+            entryStatus = null
+        }
         updatingUi = true
         try {
             switchEnabled?.isChecked = settings.screenShareEnabled
+            switchAutoEnter?.isChecked = settings.autoEnterGameEnabled
             switchAutoSkip?.isChecked = settings.autoSkipEnabled
             quickSkipChip?.isSelected = settings.quickSkipDialogueEnabled
             switchAutoPick?.isChecked = settings.autoPickEnabled
@@ -209,6 +221,7 @@ class OverlayWindowController(
         }
         chatBadge = root.findViewById(R.id.overlay_chat_badge)
         switchEnabled = root.findViewById(R.id.overlay_switch_enabled)
+        switchAutoEnter = root.findViewById(R.id.overlay_switch_auto_enter)
         switchAutoSkip = root.findViewById(R.id.overlay_switch_auto_skip)
         switchAutoPick = root.findViewById(R.id.overlay_switch_auto_pick)
         quickSkipChip = root.findViewById(R.id.overlay_quick_skip_chip)
@@ -260,6 +273,20 @@ class OverlayWindowController(
             if (!updatingUi) { captureInterrupted = false; settingsRepository.setScreenShareEnabled(checked)
                 BaiduAnalytics.event("screen_share_toggle", checked.toString()) }
         }
+        switchAutoEnter?.setOnCheckedChangeListener { _, checked ->
+            if (!updatingUi) {
+                settingsRepository.setAutoEnterGameEnabled(checked)
+                if (checked && !settingsRepository.get().screenShareEnabled) {
+                    Toast.makeText(themedContext, "共享原神画面后将自动进入游戏", Toast.LENGTH_SHORT).show()
+                } else if (checked) {
+                    InputAccessibilityService.ensureEnabled(themedContext)
+                }
+            }
+        }
+        root.findViewById<View>(R.id.overlay_row_auto_enter).apply {
+            setOnClickListener { switchAutoEnter?.toggle() }
+            TooltipCompat.setTooltipText(this, "共享屏幕后识别游戏入口，进入主界面或满 5 分钟后停止")
+        }
         switchAutoSkip?.contentDescription = "自动对话"
         switchAutoSkip?.setOnCheckedChangeListener { _, checked ->
             if (!updatingUi) {
@@ -270,6 +297,14 @@ class OverlayWindowController(
             }
         }
         rowAutoSkip?.setOnClickListener { if (!settingsRepository.get().screenShareEnabled) hintNeedShare() else switchAutoSkip?.toggle() }
+        fun bindGuildSwitch(id: Int, update: (Boolean) -> Unit) {
+            root.findViewById<SwitchCompat>(id).setOnCheckedChangeListener { _, checked ->
+                if (!updatingUi) update(checked)
+            }
+        }
+        bindGuildSwitch(R.id.overlay_switch_daily, settingsRepository::setDailyRewardEnabled)
+        bindGuildSwitch(R.id.overlay_switch_expedition, settingsRepository::setExpeditionEnabled)
+        bindGuildSwitch(R.id.overlay_switch_redispatch, settingsRepository::setRedispatchEnabled)
         quickSkipChip?.setOnClickListener {
             val config = settingsRepository.get()
             if (!config.screenShareEnabled) hintNeedShare() else settingsRepository.setQuickSkipDialogueEnabled(!config.quickSkipDialogueEnabled)
@@ -355,7 +390,7 @@ class OverlayWindowController(
     ) {
         if (lp == null || view == null) return
         val hasFlag = lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0
-        val notTouchable = passthrough || view === logBodyView
+        val notTouchable = passthrough
         // 仅置 NOT_TOUCHABLE 仍可能被系统当作不可信遮挡；注入期间同时让窗口透明。
         val alpha = if (passthrough) 0f else 1f
         if (notTouchable == hasFlag && lp.alpha == alpha) return
@@ -435,6 +470,7 @@ class OverlayWindowController(
         chatBadge = null
         params = null
         switchEnabled = null
+        switchAutoEnter = null
         switchAutoSkip = null
         quickSkipChip = null
         autoLaunchChip = null
@@ -602,6 +638,17 @@ class OverlayWindowController(
     private fun applyFeatureEnabled(settings: TriggerSettings) {
         val shareOn = settings.screenShareEnabled
         switchAutoSkip?.alpha = if (shareOn) 1f else .38f
+        rootView?.apply {
+            findViewById<View>(R.id.overlay_guild_options).visibility =
+                if (settings.autoSkipEnabled) View.VISIBLE else View.GONE
+            findViewById<SwitchCompat>(R.id.overlay_switch_daily).isChecked = settings.dailyRewardEnabled
+            findViewById<SwitchCompat>(R.id.overlay_switch_expedition).isChecked = settings.expeditionEnabled
+            findViewById<SwitchCompat>(R.id.overlay_switch_redispatch).apply {
+                isChecked = settings.redispatchEnabled
+                isEnabled = settings.expeditionEnabled
+                alpha = if (isEnabled) 1f else .45f
+            }
+        }
         switchAutoPick?.isEnabled = shareOn
         rowAutoPick?.alpha = if (shareOn) 1f else .45f
         quickSkipChip?.apply { alpha = if (shareOn) 1f else .38f
@@ -614,6 +661,16 @@ class OverlayWindowController(
             setBackgroundResource(if (settings.autoLaunchGenshinEnabled) R.drawable.bg_pocket_chip else R.drawable.bg_pocket_group)
         }
         if (shareOn) rootView?.findViewById<View>(R.id.overlay_auto_skip_hint)?.visibility = View.GONE
+    }
+
+    internal fun setEntryStatus(status: EntryStatus) {
+        mainHandler.post {
+            val settings = settingsRepository.get()
+            if (!settings.screenShareEnabled || !settings.autoEnterGameEnabled) return@post
+            entryStatus = status
+            if (status == EntryStatus.AWAY) talkingUntilMs = 0L
+            refreshStatus()
+        }
     }
 
     override fun onTalkHistoryMatched() {
@@ -631,6 +688,10 @@ class OverlayWindowController(
 
     override fun onChatIconClicked(x: Int, y: Int) {
         appendLog("点击对话选项 ($x, $y)")
+    }
+
+    override fun onAutoSkipLog(message: String) {
+        appendLog(message)
     }
 
     fun log(message: String, level: LogLevel = LogLevel.Info) {
@@ -712,12 +773,24 @@ class OverlayWindowController(
         // 路线文件名由批执行器统一缩短，保留其他日志中的有效上下文。
         if (logLines.size >= MAX_LOG_LINES) logLines.removeFirst()
         logLines.addLast(LogLine(logTimeFormat.format(Date()), message, level))
-        renderLog(); refreshLogTitle()
+        logFollow.changed()
+        scheduleLogRender()
+        refreshLogTitle()
     } }
+
+    // 查看历史时冻结正文，后台仍保留最近的日志，队首淘汰不会改变正在读的位置。
+    private fun scheduleLogRender() {
+        if (logWindowVisible && logExpanded && logFollow.needsRender) {
+            mainHandler.removeCallbacks(drawLogs)
+            mainHandler.post(drawLogs)
+        }
+    }
 
     private fun renderLog() {
         val text = logText ?: return
-        if (!logWindowVisible) return
+        val scroll = logScroll ?: return
+        if (!logWindowVisible || !logExpanded || !logFollow.needsRender) return
+        logFollow.rendered()
         val builder = SpannableStringBuilder()
         if (logLines.isEmpty()) builder.append("等待识别…")
         for (line in logLines) {
@@ -728,7 +801,12 @@ class OverlayWindowController(
             if (line.level != LogLevel.Info) builder.setSpan(ForegroundColorSpan(ContextCompat.getColor(themedContext,
                 if (line.level == LogLevel.Warning) R.color.pocket_warning else R.color.pocket_error)), start, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
-        text.text = builder; logScroll?.post { logScroll?.fullScroll(View.FOCUS_DOWN) }
+        text.text = builder
+        scroll.doOnPreDraw {
+            if (scroll === logScroll && logExpanded && logFollow.following) {
+                scroll.scrollTo(0, text.height)
+            }
+        }
     }
 
     private fun setLogWindowVisible(visible: Boolean, persist: Boolean = true) {
@@ -746,6 +824,8 @@ class OverlayWindowController(
             setImageResource(if (logExpanded) R.drawable.ic_ui_expand_less else R.drawable.ic_ui_expand_more)
             contentDescription = if (logExpanded) "收起日志正文" else "展开日志正文"; TooltipCompat.setTooltipText(this, contentDescription)
         }
+        logFollow.reset()
+        scheduleLogRender()
         persistLogMode(); clampLogWindows()
     }
 
@@ -802,12 +882,14 @@ class OverlayWindowController(
 
     private fun refreshStatus() {
         val enabled = settingsRepository.get().screenShareEnabled
-        val talking = isTalking()
+        val away = enabled && entryStatus == EntryStatus.AWAY
+        val talking = isTalking() && !away
         val a11yHealth = InputAccessibilityService.health(themedContext)
         val a11yDisconnected = a11yWarningReady && a11yHealth == AccessibilityServiceHealth.State.DISCONNECTED
         val a11yUnavailable = a11yWarningReady && a11yHealth != AccessibilityServiceHealth.State.CONNECTED
         val colorRes = when {
             a11yDisconnected -> R.color.overlay_status_warn
+            away -> R.color.overlay_status_off
             talking -> R.color.overlay_status_on
             enabled -> R.color.overlay_status_on
             else -> R.color.overlay_status_off
@@ -822,12 +904,13 @@ class OverlayWindowController(
             routeRunning -> progress?.let { "路线 ${it.index}/${it.total}" } ?: "路线执行中"
             readoutRunning -> "坐标显示中"
             talking -> "对话中"
-            enabled -> "共享中"
+            enabled -> entryStatus?.title ?: "共享中"
             else -> "未共享"
         }
         statusText?.setTextColor(ContextCompat.getColor(themedContext, when {
             a11yUnavailable -> R.color.pocket_warning
             routeRunning || readoutRunning -> R.color.pocket_primary
+            away -> R.color.pocket_text_secondary
             talking || enabled -> R.color.pocket_success
             else -> R.color.pocket_text_secondary
         }))
@@ -856,8 +939,23 @@ class OverlayWindowController(
         val body = LayoutInflater.from(themedContext).inflate(R.layout.overlay_log_body, null)
         logTitle = handle.findViewById(R.id.overlay_log_title)
         logText = body.findViewById(R.id.overlay_log_text)
-        logScroll = body.findViewById(R.id.overlay_log_scroll)
-        renderLog()
+        val scroll = body.findViewById<ScrollView>(R.id.overlay_log_scroll)
+        logScroll = scroll
+        scroll.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> logFollow.touching = true
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    logFollow.touching = false
+                    logFollow.atBottom = !scroll.canScrollVertically(1)
+                    scheduleLogRender()
+                }
+            }
+            false // 仍由 ScrollView 处理拖动和惯性滚动。
+        }
+        scroll.setOnScrollChangeListener { _, _, _, _, _ ->
+            logFollow.atBottom = !scroll.canScrollVertically(1)
+            scheduleLogRender()
+        }
 
         val width = logWidth()
         val (defaultX, defaultY) = defaultLogPosition()
@@ -869,14 +967,12 @@ class OverlayWindowController(
         val handleParams = overlayParams(
             width = width,
             height = WindowManager.LayoutParams.WRAP_CONTENT,
-            touchable = true,
             x = x,
             y = y,
         )
         val bodyParams = overlayParams(
             width = width,
             height = WindowManager.LayoutParams.WRAP_CONTENT,
-            touchable = false,
             x = x,
             y = y + dp(28),
         )
@@ -891,7 +987,9 @@ class OverlayWindowController(
         listOf(R.id.overlay_log_stop, R.id.overlay_log_expand, R.id.overlay_log_close).forEach { id ->
             handle.findViewById<View>(id).let { TooltipCompat.setTooltipText(it, it.contentDescription) }
         }
-        logScroll?.layoutParams = logScroll?.layoutParams?.apply { height = dp(if (safeBounds().height() / context.resources.displayMetrics.density < 400) 100 else 200) }
+        body.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top != oldBottom - oldTop && logBodyView === body) clampLogWindows()
+        }
         body.visibility = if (logExpanded) View.VISIBLE else View.GONE
         refreshPathingAction(); refreshLogTitle()
         handle.findViewById<View>(R.id.overlay_log_close).setOnClickListener {
@@ -907,6 +1005,7 @@ class OverlayWindowController(
     }
 
     private fun hideLogWindow() {
+        mainHandler.removeCallbacks(drawLogs)
         listOf(logHandleView, logBodyView).forEach { view ->
             if (view != null) {
                 try {
@@ -927,14 +1026,13 @@ class OverlayWindowController(
     private fun overlayParams(
         width: Int,
         height: Int,
-        touchable: Boolean,
         x: Int,
         y: Int,
     ): WindowManager.LayoutParams {
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-            if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            if (passthroughDepth > 0) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0
         return WindowManager.LayoutParams(
             width,
             height,
@@ -993,7 +1091,12 @@ class OverlayWindowController(
         handleLp.width = logWidth(); logBodyParams?.width = handleLp.width
         val width = handleLp.width
         val handleHeight = if (handle.height > 0) handle.height else dp(28)
-        val bodyHeight = if (logExpanded) logBodyView?.height?.takeIf { it > 0 } ?: dp(120) else 0
+        val preferred = if (safe.height() < dp(400)) dp(100) else dp(200)
+        val scrollHeight = preferred.coerceAtMost((safe.height() - handleHeight).coerceAtLeast(1))
+        logScroll?.apply {
+            if (layoutParams.height != scrollHeight) layoutParams = layoutParams.apply { height = scrollHeight }
+        }
+        val bodyHeight = if (logExpanded) scrollHeight else 0
         handleLp.x = handleLp.x.coerceIn(safe.left, (safe.right - width).coerceAtLeast(safe.left))
         handleLp.y = handleLp.y.coerceIn(safe.top, (safe.bottom - handleHeight - bodyHeight).coerceAtLeast(safe.top))
         updateLogLayouts()
@@ -1273,6 +1376,6 @@ class OverlayWindowController(
         private const val IDLE_ALPHA = 0.62f
         private const val IDLE_DELAY_MS = 2400L
         private const val TALKING_HOLD_MS = 2000L
-        private const val MAX_LOG_LINES = 80
+        private const val MAX_LOG_LINES = 200
     }
 }

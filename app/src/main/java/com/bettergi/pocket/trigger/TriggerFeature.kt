@@ -11,6 +11,7 @@ class FeatureTick(
     val screenWidth: Int,
     val screenHeight: Int,
     val content: CaptureContent?,
+    val fresh: Boolean = true,
 )
 
 interface TriggerFeature {

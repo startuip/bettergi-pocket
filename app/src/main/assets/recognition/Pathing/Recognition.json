@@ -2,12 +2,6 @@
   "version": 1,
   "comment": "模板从联想 TB322FC 3040×1904 截图裁出，运行时由 PhoneHud 按文件名加载。这里的 bbox 是裁剪范围，便于对照。",
   "objects": {
-    "MainPaimon": {
-      "type": "TemplateMatch",
-      "template": "main_paimon.png",
-      "threshold": 0.8,
-      "reference": { "size": [3040, 1904], "bbox": "rect(48, 18, 130, 150)" }
-    },
     "MapClose": {
       "type": "TemplateMatch",
       "template": "map_close.png",

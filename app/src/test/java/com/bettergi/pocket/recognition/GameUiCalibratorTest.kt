@@ -1,7 +1,9 @@
 package com.bettergi.pocket.recognition
 
+import com.bettergi.pocket.feature.autoenter.AutoEnterGameFeature
 import com.bettergi.pocket.pathing.vision.HudTemplateMask
 import com.bettergi.pocket.pathing.PathingTestData
+import com.bettergi.pocket.recognition.area.GameUiCalibration
 import com.bettergi.pocket.recognition.area.GameUiCalibrator
 import com.bettergi.pocket.recognition.area.ReferenceSearch
 import org.junit.Assert.*
@@ -16,6 +18,37 @@ import java.io.File
 /** 24117RK2CC 真机局部截图，保留原始像素；不粘贴生产模板伪造正样本。 */
 class GameUiCalibratorTest {
     private val reference = IntSize(3040, 1904)
+
+    @Test fun `auto entry detects scaled paimon on both normal and snowy backgrounds`() {
+        val common = File("src/main/assets/recognition/Common")
+        val config = File(common, "Recognition.json").readText()
+        val paimon = RecognitionObjectJsonLoader.load(config, "MainPaimon",
+            RecognitionObjectJsonLoadContext(1920, 864) { name, _ ->
+                Imgcodecs.imread(File(common, name).absolutePath)
+            })
+        val previous = GameUiCalibration.current
+        try {
+            withDetector { detector ->
+                for (name in listOf("paimon", "paimon-snow")) {
+                    val frame = Mat.zeros(1080, 2400, CvType.CV_8UC1)
+                    paste(frame, name, 85, 0)
+                    GameUiCalibration.current = requireNotNull(detector.detect(frame))
+                    val color = Mat()
+                    org.opencv.imgproc.Imgproc.cvtColor(frame, color, org.opencv.imgproc.Imgproc.COLOR_GRAY2BGR)
+                    frame.release()
+                    CaptureContent.fromBgr(color, 2400, 1080).use {
+                        assertTrue(name, it.find(paimon).isExist())
+                        GameUiCalibration.clear()
+                        assertTrue("before calibration: $name", AutoEnterGameFeature.hasPaimon(it.captureRectArea, paimon))
+                    }
+                }
+            }
+        } finally {
+            GameUiCalibration.current = previous
+            paimon.templateImageMat?.release()
+            paimon.templateImageGreyMat?.release()
+        }
+    }
 
     @Test fun `bright snow background still establishes world calibration`() {
         withDetector { detector ->
@@ -133,7 +166,10 @@ class GameUiCalibratorTest {
             Triple("map_settings",IntRect(73,1754,66,64),SearchAnchorMode.BottomLeft),
             Triple("map_close",IntRect(2850,59,76,74),SearchAnchorMode.TopRight),
         )
-        val templates = specs.map { Imgcodecs.imread(File("src/main/assets/recognition/Pathing/${it.first}.png").absolutePath,0) }
+        val templates = specs.map {
+            val group = if (it.first == "main_paimon") "Common" else "Pathing"
+            Imgcodecs.imread(File("src/main/assets/recognition/$group/${it.first}.png").absolutePath, 0)
+        }
         try {
             templates.forEach { assertFalse(it.empty()) }
             val mask = HudTemplateMask.paimon(templates[0])

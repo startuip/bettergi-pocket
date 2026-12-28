@@ -14,4 +14,5 @@ class CapturedBgrFrame(
      * 复用缓存画面时序号不变，地图追踪据此丢掉旧帧。
      */
     val sequence: Long,
+    val fresh: Boolean = true,
 )

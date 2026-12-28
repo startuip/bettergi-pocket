@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -16,8 +17,10 @@ import com.bettergi.pocket.MainActivity
 import com.bettergi.pocket.R
 import com.bettergi.pocket.capture.CapturePermissionActivity
 import com.bettergi.pocket.capture.ScreenCaptureController
+import com.bettergi.pocket.feature.autoenter.AutoEnterGameFeature
 import com.bettergi.pocket.feature.autopick.AutoPickFeature
 import com.bettergi.pocket.feature.autoskip.AutoSkipFeature
+import com.bettergi.pocket.feature.autoskip.isDialogueScene
 import com.bettergi.pocket.genshin.GenshinLaunchMonitor
 import com.bettergi.pocket.genshin.GenshinLauncher
 import com.bettergi.pocket.input.AccessibilityAutomationController
@@ -50,6 +53,9 @@ class TriggerForegroundService : Service() {
     private lateinit var recognitionAssets: RecognitionAssets
     private var phoneHud: PhoneHud? = null
     private lateinit var engine: TriggerEngine
+    private val entryOcr = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "GameEntryOCR")
+    }
     private lateinit var pathingController: PathingController
     private lateinit var pathingSettingsRepository: PathingSettingsRepository
     private lateinit var pathingRouteStore: PathingRouteStore
@@ -110,8 +116,37 @@ class TriggerForegroundService : Service() {
             settingsRepository = settingsRepository,
             captureController = captureController,
             features = listOf(
+                AutoEnterGameFeature(
+                    executor = entryOcr,
+                    inGame = { content ->
+                        val paimon = recognitionAssets.get("Common", "MainPaimon", content.captureRectArea)
+                        AutoEnterGameFeature.hasPaimon(content.captureRectArea, paimon) ||
+                            isDialogueScene(content, recognitionAssets)
+                    },
+                    currentSettings = settingsRepository::get,
+                    window = {
+                        val size = captureController.capturedSize()
+                        if (shutDown || !captureController.isContentVisible() ||
+                            resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT ||
+                            size == null || size.first <= size.second
+                        ) null else InputAccessibilityService.windowSnapshot()
+                    },
+                    onStatus = overlayController::setEntryStatus,
+                    log = { overlayController.log(it) },
+                ),
                 AutoPickFeature(),
-                AutoSkipFeature(recognitionAssets, overlayController),
+                AutoSkipFeature(
+                    recognitionAssets, overlayController,
+                    canClick = {
+                        !shutDown && captureController.isContentVisible() &&
+                            settingsRepository.get().let { it.screenShareEnabled && it.autoSkipEnabled }
+                    },
+                    canClaim = { session ->
+                        settingsRepository.get().dialogueSession == session &&
+                            !com.bettergi.pocket.pathing.TaskGate.exclusiveRunning
+                    },
+                    gameWindow = { InputAccessibilityService.gameWindow() },
+                ),
             ),
             actionController = AccessibilityAutomationController(overlayController),
         )
@@ -286,6 +321,7 @@ class TriggerForegroundService : Service() {
         }
         if (::pathingWindow.isInitialized) pathingWindow.release()
         engine.release()
+        entryOcr.shutdown()
         captureController.stop()
         overlayController.hide()
         stopForeground(STOP_FOREGROUND_REMOVE)

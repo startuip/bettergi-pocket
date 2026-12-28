@@ -35,6 +35,7 @@ class ScreenCaptureController(
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private var contentVisible = false
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
@@ -55,6 +56,10 @@ class ScreenCaptureController(
         mediaProjection != null && virtualDisplay != null && imageReader != null
     }
 
+    fun isContentVisible(): Boolean = synchronized(lock) {
+        mediaProjection != null && contentVisible
+    }
+
     fun capturedSize(): Pair<Int, Int>? = synchronized(lock) {
         val reader = imageReader ?: return null
         if (reader.width <= 0 || reader.height <= 0) return null
@@ -68,15 +73,26 @@ class ScreenCaptureController(
             val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val projection = manager.getMediaProjection(resultCode, data) ?: return
             mediaProjection = projection
+            contentVisible = true
 
             val cb = object : MediaProjection.Callback() {
                 override fun onStop() {
-                    handleProjectionStoppedExternally()
+                    handleProjectionStoppedExternally(projection)
+                }
+
+                override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
+                    synchronized(lock) {
+                        if (mediaProjection === projection && contentVisible != isVisible) {
+                            contentVisible = isVisible
+                            hasCachedFrame = false
+                            discardLatestImages()
+                        }
+                    }
                 }
 
                 override fun onCapturedContentResize(width: Int, height: Int) {
                     synchronized(lock) {
-                        resizeCapturedContentLocked(width, height)
+                        if (mediaProjection === projection) resizeCapturedContentLocked(width, height)
                     }
                 }
             }
@@ -116,6 +132,10 @@ class ScreenCaptureController(
      * [MediaProjection.Callback.onCapturedContentResize] 关掉仍在使用的 ImageReader。
      */
     fun acquireLatestBgr(): CapturedBgrFrame? = synchronized(lock) {
+        if (!contentVisible) {
+            discardLatestImages()
+            return null
+        }
         val image = try {
             imageReader?.acquireLatestImage()
         } catch (_: Throwable) {
@@ -169,6 +189,7 @@ class ScreenCaptureController(
             height = cachedHeight,
             bgr = MatOps.rgbaToBgr(cachedWidth, cachedHeight, rgbaScratch),
             sequence = frameSequence,
+            fresh = false,
         )
     }
 
@@ -196,9 +217,9 @@ class ScreenCaptureController(
         }
     }
 
-    private fun handleProjectionStoppedExternally() {
+    private fun handleProjectionStoppedExternally(stopped: MediaProjection) {
         val notify = synchronized(lock) {
-            if (mediaProjection == null) {
+            if (mediaProjection !== stopped) {
                 false
             } else {
                 val projection = mediaProjection

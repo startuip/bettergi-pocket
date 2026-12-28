@@ -1,5 +1,6 @@
 package com.bettergi.pocket.recognition.area
 
+import com.bettergi.pocket.BuildConfig
 import com.bettergi.pocket.pathing.vision.HudTemplateMask
 import com.bettergi.pocket.pathing.vision.ScreenTemplate
 import com.bettergi.pocket.pathing.vision.TemplateHit
@@ -38,7 +39,7 @@ class GameUiCalibrator(private val anchors: List<Anchor>) {
                     if (right != null && abs(right.hit.y - right.anchor.bounds.y * compatible.scale) <= 6) {
                         val measured = frame.cols() - right.hit.centerX -
                             (REFERENCE.width - right.anchor.bounds.x - right.anchor.bounds.width / 2.0) * compatible.scale
-                        if (measured in 0.0..frame.cols() * 0.15 && abs(measured - compatible.rightInset) > 3) {
+                        if (measured in 0.0..frame.cols() * MAX_INSET_RATIO && abs(measured - compatible.rightInset) > 3) {
                             return compatible.copy(rightInset = measured)
                         }
                     }
@@ -63,14 +64,14 @@ class GameUiCalibrator(private val anchors: List<Anchor>) {
                 val expectedY = if (bottom) frame.rows() - (REFERENCE.height - anchor.bounds.y) * s else anchor.bounds.y * s
                 if (abs(hit.y - expectedY) > 6) continue
                 val inset = hit.centerX - (anchor.bounds.x + anchor.bounds.width / 2.0) * s
-                if (inset < -4 || inset > frame.cols() * 0.15) continue
+                if (inset < -4 || inset > frame.cols() * MAX_INSET_RATIO) continue
                 // 原神默认左右对称安全区；地图上同时观察右侧关闭按钮时分别测量两边。
                 var rightInset = inset.coerceAtLeast(0.0)
                 anchors.firstOrNull { it.mode == SearchAnchorMode.TopRight }?.let { right ->
                     observe(gray, right, s)?.let { r ->
                         val measured = frame.cols() - r.hit.centerX -
                             (REFERENCE.width - right.bounds.x - right.bounds.width / 2.0) * s
-                        if (abs(r.hit.y - right.bounds.y * s) <= 6 && measured in 0.0..frame.cols() * 0.15) {
+                        if (abs(r.hit.y - right.bounds.y * s) <= 6 && measured in 0.0..frame.cols() * MAX_INSET_RATIO) {
                             rightInset = measured
                         }
                     }
@@ -91,17 +92,25 @@ class GameUiCalibrator(private val anchors: List<Anchor>) {
             Imgproc.resize(anchor.template, resized, Size(width.toDouble(), height.toDouble()), 0.0, 0.0,
                 if (scale < 1) Imgproc.INTER_AREA else Imgproc.INTER_CUBIC)
             if (resizedMask != null) Imgproc.resize(anchor.mask, resizedMask, resized.size(),0.0,0.0,Imgproc.INTER_NEAREST)
-            val w = (gray.cols() * 0.30).roundToInt()
-            val h = (gray.rows() * 0.24).roundToInt()
-            val x = if (anchor.mode == SearchAnchorMode.TopRight) gray.cols() - w else 0
-            val y = if (anchor.mode == SearchAnchorMode.BottomLeft) gray.rows() - h else 0
-            val hit = ScreenTemplate.findBest(gray, resized, IntRect(x, y, w, h), MIN_SCORE, resizedMask) ?: return null
+            // 只搜索能通过边距校验的候选位置。保留取整余量，避免每种缩放都扫描整块屏幕。
+            val box = anchor.bounds
+            val right = anchor.mode == SearchAnchorMode.TopRight
+            val bottom = anchor.mode == SearchAnchorMode.BottomLeft
+            val expectedX = if (right) gray.cols() - (REFERENCE.width - box.x) * scale else box.x * scale
+            val expectedY = if (bottom) gray.rows() - (REFERENCE.height - box.y) * scale else box.y * scale
+            val maxInset = (gray.cols() * MAX_INSET_RATIO).roundToInt()
+            val x = expectedX.roundToInt() - SEARCH_MARGIN - if (right) maxInset else 0
+            val y = expectedY.roundToInt() - SEARCH_MARGIN
+            val roi = IntRect(x, y, width + maxInset + 2 * SEARCH_MARGIN, height + 2 * SEARCH_MARGIN)
+            val hit = ScreenTemplate.findBest(gray, resized, roi, MIN_SCORE, resizedMask) ?: return null
             return Observation(anchor, hit, scale)
         } finally { resized.release();resizedMask?.release() }
     }
 
     companion object {
         val REFERENCE = IntSize(3040, 1904)
+        private const val MAX_INSET_RATIO = 0.15
+        private const val SEARCH_MARGIN = 8
         private const val MIN_SCORE = 0.90
 
         fun load(assets: RecognitionAssets): GameUiCalibrator {
@@ -110,12 +119,12 @@ class GameUiCalibrator(private val anchors: List<Anchor>) {
                 return Anchor(requireNotNull(ro.templateImageGreyMat), requireNotNull(ro.referenceBoundingBox), mode,
                     if (name == "MainPaimon") HudTemplateMask.paimon(requireNotNull(ro.templateImageGreyMat)) else null)
             }
-            return GameUiCalibrator(listOf(
-                anchor("Pathing", "MainPaimon", SearchAnchorMode.TopLeft),
-                anchor("Pathing", "MapSettings", SearchAnchorMode.BottomLeft),
-                anchor("AutoSkip", "TalkHistory", SearchAnchorMode.TopLeft),
-                anchor("Pathing", "MapClose", SearchAnchorMode.TopRight),
-            ))
+            return GameUiCalibrator(buildList {
+                add(anchor("Common", "MainPaimon", SearchAnchorMode.TopLeft))
+                if (BuildConfig.PATHING_ENABLED) add(anchor("Pathing", "MapSettings", SearchAnchorMode.BottomLeft))
+                add(anchor("AutoSkip", "TalkHistory", SearchAnchorMode.TopLeft))
+                if (BuildConfig.PATHING_ENABLED) add(anchor("Pathing", "MapClose", SearchAnchorMode.TopRight))
+            })
         }
     }
 }

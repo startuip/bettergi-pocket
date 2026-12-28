@@ -40,7 +40,8 @@ class InputAccessibilityService : AccessibilityService() {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         if (pkg == packageName || pkg in TRANSIENT_PACKAGES) return
-        lastAppPackage = pkg
+        val age = (SystemClock.uptimeMillis() - event.eventTime).coerceAtLeast(0L)
+        lastWindow = WindowObservation(pkg, System.currentTimeMillis() - age)
     }
 
     override fun onInterrupt() {
@@ -52,7 +53,7 @@ class InputAccessibilityService : AccessibilityService() {
             composer?.releaseAll()
             composer = null
             instance = null
-            lastAppPackage = null
+            lastWindow = null
             notifyStateChanged()
         }
     }
@@ -85,6 +86,7 @@ class InputAccessibilityService : AccessibilityService() {
         private const val METHOD_RELEASE_ALL_AND_WAIT = "releaseAllAndWait"
         private const val KEY_CONNECTED = "connected"
         private const val KEY_LAST_PACKAGE = "last_package"
+        private const val KEY_WINDOW_TIME = "window_time"
         private const val KEY_X = "x"
         private const val KEY_Y = "y"
         private const val KEY_X2 = "x2"
@@ -99,15 +101,16 @@ class InputAccessibilityService : AccessibilityService() {
         private var instance: InputAccessibilityService? = null
 
         @Volatile
-        private var lastAppPackage: String? = null
+        private var lastWindow: WindowObservation? = null
 
         @Volatile
         private var usageCacheAt = 0L
 
         @Volatile
-        private var usageCachePackage: String? = null
+        private var usageCache: WindowObservation? = null
 
-        private const val USAGE_CACHE_MS = 1000L
+        private var usageQueryEnd = 0L
+        private const val USAGE_CACHE_MS = 250L
         private const val USAGE_LOOKBACK_MS = 6 * 60 * 60 * 1000L
 
         @Volatile
@@ -133,10 +136,21 @@ class InputAccessibilityService : AccessibilityService() {
             return remoteStatus()?.getBoolean(KEY_CONNECTED, false) == true
         }
 
+        internal fun gameWindow(): GameWindow = windowSnapshot().state
+
+        internal fun windowSnapshot(): WindowSnapshot {
+            val window = if (instance != null) lastWindow else {
+                val status = remoteStatus() ?: return WindowSnapshot(GameWindow.DISCONNECTED)
+                if (!status.getBoolean(KEY_CONNECTED)) return WindowSnapshot(GameWindow.DISCONNECTED)
+                status.getString(KEY_LAST_PACKAGE)?.let { WindowObservation(it, status.getLong(KEY_WINDOW_TIME)) }
+            }
+            return GameWindow.snapshot(usageForeground(), window)
+        }
+
         /** `true`/`false` 表示原神是否在前台；无障碍未连接或尚未观察到窗口时为 `null`。 */
         fun isGenshinInForeground(): Boolean? {
             if (!isConnected()) return null
-            usageForegroundPackage()?.let { pkg ->
+            usageForeground()?.packageName?.let { pkg ->
                 val playing = GenshinPackages.isGenshinPackage(pkg)
                 if (!playing) Log.i("BetterGI.Pathing", "foreground package=$pkg")
                 return playing
@@ -147,29 +161,44 @@ class InputAccessibilityService : AccessibilityService() {
 
         /**
          * 通过 UsageStats 取最近一个回到前台的普通应用。无障碍事件对游戏常常不触发，
-         * 悬浮窗/系统弹窗又会把 lastAppPackage 冲掉，这里作为主判据。
+         * 悬浮窗/系统弹窗又会把 lastWindow 冲掉，这里作为主判据。
          * 游戏窗口常常没有可读取的无障碍节点，不能直接从活跃窗口可靠取包名。
          * 未授予“使用情况访问”时返回 null，不回退到可能已过期的无障碍事件。
          */
-        private fun usageForegroundPackage(): String? {
+        @Synchronized
+        private fun usageForeground(): WindowObservation? {
             val now = SystemClock.elapsedRealtime()
-            if (now - usageCacheAt < USAGE_CACHE_MS) return usageCachePackage
+            if (usageCacheAt != 0L && now - usageCacheAt < USAGE_CACHE_MS) return usageCache
             val context = instance ?: appContext ?: return null
             val manager = context.getSystemService(android.app.usage.UsageStatsManager::class.java)
                 ?: return null
             val end = System.currentTimeMillis()
-            val events = manager.queryEvents(end - USAGE_LOOKBACK_MS, end) ?: return null
+            // 首次查询后只取新增事件，保留重叠区间以覆盖系统延迟写入的窗口切换。
+            val incremental = usageQueryEnd in (end - USAGE_LOOKBACK_MS)..end
+            val begin = if (incremental) usageQueryEnd - 2_000L else end - USAGE_LOOKBACK_MS
+            val events = try {
+                manager.queryEvents(begin, end)
+            } catch (_: SecurityException) {
+                null
+            }
+            if (events == null) {
+                usageCache = null
+                usageCacheAt = now
+                usageQueryEnd = 0L
+                return null
+            }
             val event = android.app.usage.UsageEvents.Event()
-            var last: String? = null
+            var last = usageCache?.takeIf { incremental && it.timeMs >= end - USAGE_LOOKBACK_MS }
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 if (event.eventType != android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND) continue
                 val pkg = event.packageName ?: continue
                 if (pkg == context.packageName || pkg in TRANSIENT_PACKAGES) continue
-                last = pkg
+                if (event.timeStamp >= (last?.timeMs ?: 0L)) last = WindowObservation(pkg, event.timeStamp)
             }
+            usageQueryEnd = end
+            usageCache = last
             usageCacheAt = now
-            usageCachePackage = last
             return last
         }
 
@@ -264,7 +293,10 @@ class InputAccessibilityService : AccessibilityService() {
             return when (method) {
                 METHOD_STATUS -> Bundle().apply {
                     putBoolean(KEY_CONNECTED, instance != null)
-                    putString(KEY_LAST_PACKAGE, lastAppPackage)
+                    lastWindow?.let {
+                        putString(KEY_LAST_PACKAGE, it.packageName)
+                        putLong(KEY_WINDOW_TIME, it.timeMs)
+                    }
                 }
                 METHOD_CLICK -> okBundle(
                     clickLocal(

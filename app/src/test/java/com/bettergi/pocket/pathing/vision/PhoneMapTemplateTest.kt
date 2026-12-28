@@ -182,9 +182,10 @@ class PhoneMapTemplateTest {
     }
 
     private fun template(name: String): Mat {
+        val group = if (name == "main_paimon.png") "Common" else "Pathing"
         val file = listOf(
-            File("src/main/assets/recognition/Pathing/$name"),
-            File("app/src/main/assets/recognition/Pathing/$name"),
+            File("src/main/assets/recognition/$group/$name"),
+            File("app/src/main/assets/recognition/$group/$name"),
         ).firstOrNull { it.isFile }
         assertTrue("缺少模板 $name", file != null)
         val mat = Imgcodecs.imread(file!!.absolutePath, Imgcodecs.IMREAD_GRAYSCALE)

@@ -19,12 +19,18 @@ class AccessibilityAutomationController(
 
     private fun executeClick(action: ClickAction) {
         if (!InputAccessibilityService.isConnected()) {
+            action.onDispatched?.invoke(false)
             Log.w(TAG, "skip click, accessibility service is not connected")
             return
         }
         mainHandler.post {
+            if (action.canExecute?.invoke() == false) {
+                action.onDispatched?.invoke(false)
+                return@post
+            }
             val needPassthrough = overlayController.prepareClickPassthrough(action.x, action.y)
             val dispatched = InputAccessibilityService.click(action.x, action.y, action.durationMs)
+            action.onDispatched?.invoke(dispatched)
             if (!dispatched) {
                 if (needPassthrough) {
                     overlayController.restoreClickPassthrough()
@@ -33,7 +39,7 @@ class AccessibilityAutomationController(
                 return@post
             }
             if (needPassthrough) {
-                mainHandler.removeCallbacks(restorePassthrough)
+                // 每次穿透都要独立归还一次，否则重叠点击会使日志窗口永久不可触摸。
                 mainHandler.postDelayed(restorePassthrough, action.durationMs + RESTORE_TOUCH_DELAY_MS)
             }
         }

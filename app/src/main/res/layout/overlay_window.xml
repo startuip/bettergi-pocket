@@ -36,6 +36,24 @@
                         <androidx.appcompat.widget.SwitchCompat android:id="@+id/overlay_switch_auto_skip" android:layout_width="wrap_content" android:layout_height="wrap_content" android:contentDescription="切换功能" app:thumbTint="@color/overlay_switch_thumb" app:trackTint="@color/overlay_switch_track"/>
                     </LinearLayout>
                     <TextView android:id="@+id/overlay_auto_skip_hint" style="@style/Pocket.Text.Caption" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingStart="44dp" android:paddingBottom="4dp" android:visibility="gone" android:textColor="@color/pocket_warning"/>
+                    <LinearLayout android:id="@+id/overlay_guild_options" android:layout_width="match_parent"
+                        android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone">
+                        <androidx.appcompat.widget.SwitchCompat android:id="@+id/overlay_switch_daily"
+                            android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="40dp"
+                            android:paddingStart="44dp" android:paddingEnd="12dp" android:gravity="center_vertical"
+                            android:text="领取每日委托奖励" android:textSize="13sp" android:textColor="@color/pocket_text_secondary"
+                            app:thumbTint="@color/overlay_switch_thumb" app:trackTint="@color/overlay_switch_track"/>
+                        <androidx.appcompat.widget.SwitchCompat android:id="@+id/overlay_switch_expedition"
+                            android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="40dp"
+                            android:paddingStart="44dp" android:paddingEnd="12dp" android:gravity="center_vertical"
+                            android:text="领取探索派遣奖励" android:textSize="13sp" android:textColor="@color/pocket_text_secondary"
+                            app:thumbTint="@color/overlay_switch_thumb" app:trackTint="@color/overlay_switch_track"/>
+                        <androidx.appcompat.widget.SwitchCompat android:id="@+id/overlay_switch_redispatch"
+                            android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="40dp"
+                            android:paddingStart="44dp" android:paddingEnd="12dp" android:gravity="center_vertical"
+                            android:text="领取后再次派遣" android:textSize="13sp" android:textColor="@color/pocket_text_secondary"
+                            app:thumbTint="@color/overlay_switch_thumb" app:trackTint="@color/overlay_switch_track"/>
+                    </LinearLayout>
                     <LinearLayout android:id="@+id/overlay_row_auto_pick" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="44dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="4dp" android:visibility="gone">
                         <ImageView android:layout_width="20dp" android:layout_height="20dp" android:layout_marginEnd="12dp" android:src="@drawable/ic_ui_add" app:tint="@color/pocket_text_secondary" android:importantForAccessibility="no"/>
                         <TextView style="@style/Pocket.Text" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="自动拾取"/>
@@ -59,6 +77,12 @@
                         <TextView style="@style/Pocket.Text" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:maxLines="1" android:text="启动原神"/>
                         <TextView android:id="@+id/overlay_auto_launch_chip" style="@style/Pocket.Text.Label" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="8dp" android:minHeight="28dp" android:gravity="center" android:paddingHorizontal="4dp" android:text="自动" android:background="@drawable/bg_pocket_chip" android:textColor="@color/pocket_primary"/>
                         <TextView android:id="@+id/overlay_launch" style="@style/Pocket.Text.Label" android:layout_width="wrap_content" android:layout_height="wrap_content" android:minWidth="48dp" android:minHeight="28dp" android:gravity="center" android:paddingHorizontal="8dp" android:text="启动" android:background="@drawable/bg_pocket_chip" android:textColor="@color/pocket_primary"/>
+                    </LinearLayout>
+                    <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginStart="44dp" android:background="@color/pocket_divider"/>
+                    <LinearLayout android:id="@+id/overlay_row_auto_enter" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="44dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="4dp">
+                        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:layout_marginEnd="12dp" android:src="@drawable/ic_ui_play_arrow" app:tint="@color/pocket_text_secondary" android:importantForAccessibility="no"/>
+                        <TextView style="@style/Pocket.Text" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="自动进入游戏"/>
+                        <androidx.appcompat.widget.SwitchCompat android:id="@+id/overlay_switch_auto_enter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:contentDescription="自动进入游戏" app:thumbTint="@color/overlay_switch_thumb" app:trackTint="@color/overlay_switch_track"/>
                     </LinearLayout>
                     <TextView android:id="@+id/overlay_launch_subtitle" style="@style/Pocket.Text.Caption" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingStart="44dp" android:paddingBottom="4dp" android:visibility="gone" android:textColor="@color/pocket_warning"/>
                 </LinearLayout>

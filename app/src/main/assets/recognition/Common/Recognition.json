@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "objects": {
+    "MainPaimon": {
+      "type": "TemplateMatch",
+      "template": "main_paimon.png",
+      "threshold": 0.74,
+      "reference": { "size": [3040, 1904], "bbox": "rect(48, 18, 130, 150)" },
+      "search": { "box": "rect(0, 0, 520, 420)" }
+    }
+  }
+}

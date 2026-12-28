@@ -106,6 +106,8 @@ android {
 
     buildTypes {
         release {
+            // 与已发布的自动进入测试版使用同一应用 ID，保留原有调试工具的包名。
+            applicationIdSuffix = ".autoenter"
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

@@ -16,6 +16,60 @@
         "expandPercent": [0, 0.02, 0.12, 0.02]
       }
     },
+    "DailyRewardIcon": {
+      "type": "TemplateMatch",
+      "template": "icon_daily_reward.png",
+      "threshold": 0.76,
+      "reference": {
+        "size": [3040, 1904],
+        "bbox": "rect(1909, 232, 94, 100)"
+      },
+      "search": {
+        "anchor": "Center",
+        "box": "rect(1730, 90, 670, 1070)"
+      }
+    },
+    "ExploreIcon": {
+      "type": "TemplateMatch",
+      "template": "icon_explore.png",
+      "threshold": 0.77,
+      "reference": {
+        "size": [3040, 1904],
+        "bbox": "rect(1918, 564, 76, 85)"
+      },
+      "search": {
+        "anchor": "Center",
+        "box": "rect(1730, 160, 670, 1150)"
+      }
+    },
+    "ExpeditionCollect": {
+      "type": "TemplateMatch",
+      "template": "collect.png",
+      "threshold": 0.88,
+      "reference": { "size": [3040, 1904], "bbox": "rect(145, 1700, 82, 84)" },
+      "search": { "anchor": "BottomLeft", "box": "rect(0, 1340, 1220, 564)" }
+    },
+    "Redispatch": {
+      "type": "TemplateMatch",
+      "template": "re.png",
+      "threshold": 0.88,
+      "reference": { "size": [3040, 1904], "bbox": "rect(1720, 1550, 82, 84)" },
+      "search": { "anchor": "Center", "box": "rect(1460, 1160, 1040, 710)" }
+    },
+    "Primogem": {
+      "type": "TemplateMatch",
+      "template": "primogem.png",
+      "threshold": 0.82,
+      "reference": { "size": [3040, 1904], "bbox": "rect(1010, 840, 150, 159)" },
+      "search": { "anchor": "Center", "box": "rect(490, 560, 2060, 830)" }
+    },
+    "ExpeditionClose": {
+      "type": "TemplateMatch",
+      "template": "map_close.png",
+      "threshold": 0.86,
+      "reference": { "size": [3040, 1904], "bbox": "rect(2850, 59, 76, 74)" },
+      "search": { "anchor": "TopRight", "box": "rect(2550, 0, 490, 268)" }
+    },
     "ChatIcon": {
       "type": "TemplateMatch",
       "template": "chat_icon.png",
