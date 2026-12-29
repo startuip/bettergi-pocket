@@ -8,6 +8,7 @@ import org.junit.BeforeClass
 import org.junit.Test
 import org.opencv.core.CvType
 import org.opencv.core.Mat
+import org.opencv.core.MatOfPoint
 import org.opencv.core.Point
 import org.opencv.core.Rect
 import org.opencv.core.Scalar
@@ -139,6 +140,93 @@ class QuickTeleportVisionTest {
         val target = detect(scaled)
         assertEquals(TeleportStep.OPTION, target?.step)
         assertEquals(320.0, target!!.y.toDouble(), 5.0)
+    }
+
+    // 手机重叠菜单中齿轮已隐去，缩放条变暗。图标和字形独立绘制，不把待匹配模板贴回原图。
+    private fun phoneMenu(
+        w: Int = 2640, h: Int = 1216, rail: Boolean = true, knob: Boolean = true,
+        cyan: Boolean = true, twoRows: Boolean = true, gap: Int = 20, background: Boolean = true,
+    ): Mat {
+        val frame = Mat(590, 1280, CvType.CV_8UC3, Scalar.all(150.0))
+        val white = Scalar.all(247.0)
+        val blue = if (cyan) Scalar(235.0, 177.0, 56.0) else Scalar.all(86.0)
+        val dark = Scalar(68.0, 51.0, 39.0)
+        fun box(x: Int, y: Int, x2: Int, y2: Int, c: Scalar) =
+            Imgproc.rectangle(frame, Point(x.toDouble(), y.toDouble()), Point(x2.toDouble(), y2.toDouble()), c, -1)
+        fun diamond(x: Int, y: Int, rx: Int, ry: Int, c: Scalar) {
+            val points = MatOfPoint(Point(x * 1.0, y - ry * 1.0), Point(x + rx * 1.0, y * 1.0),
+                Point(x * 1.0, y + ry * 1.0), Point(x - rx * 1.0, y * 1.0))
+            try { Imgproc.fillConvexPoly(frame, points, c, Imgproc.LINE_AA) } finally { points.release() }
+        }
+        if (rail) {
+            box(79, 239, 84, 347, Scalar.all(43.0))
+            for (y in listOf(229, 360)) {
+                diamond(81, y, 8, 8, Scalar.all(212.0))
+                diamond(81, y, 6, 6, Scalar.all(78.0))
+                box(79, y, 83, y, white)
+            }
+            box(81, 227, 81, 231, white)
+            if (knob) {
+                diamond(81, 274, 8, 8, Scalar.all(221.0))
+                diamond(81, 274, 4, 4, Scalar.all(44.0))
+            }
+        }
+        for (row in 0..(if (twoRows) 1 else 0)) {
+            val y = 354 + row * 51
+            if (background) box(810, y - 20, 1145, y + 20, dark)
+            if (row == 0) {
+                diamond(831, y, 9, 13, white)
+                diamond(831, y - 4, 7, 7, dark)
+                diamond(831, y - 2, 6, 6, blue)
+            } else {
+                diamond(831, y, 14, 14, white)
+                diamond(831, y, 12, 12, dark)
+                diamond(831, y, 5, 5, blue)
+            }
+            for (n in 0 until 4 + row * 2) {
+                val left = 831 + gap + n * 19
+                for (dx in listOf(0, 7, 14)) box(left + dx, y - 8, left + dx + 1, y + 8, white)
+                for (dy in listOf(-5, 0, 6)) box(left, y + dy, left + 15, y + dy + 1, white)
+            }
+        }
+        val result = Mat(h, w, CvType.CV_8UC3)
+        try { Imgproc.resize(frame, result, result.size(), 0.0, 0.0, Imgproc.INTER_LINEAR) }
+        finally { frame.release() }
+        return result
+    }
+
+    @Test fun overlappingWaypointAndDomainSelectUpperPhoneRow() {
+        for ((w, h) in listOf(2640 to 1216, 1280 to 590, 2400 to 1080)) {
+            val target = detect(phoneMenu(w, h))
+            assertEquals("first row on ${w}x$h", TeleportStep.OPTION, target?.step)
+            assertEquals(h * 354 / 590.0, target!!.y.toDouble(), 4.0)
+            assertTrue(target.x in w * 851 / 1280..w * 926 / 1280)
+        }
+    }
+
+    @Test fun missingKnobOrTightLabelDoesNotHideTheWaypoint() {
+        assertEquals(TeleportStep.OPTION, detect(phoneMenu(knob = false))?.step)
+        for (gap in listOf(16, 18, 22)) {
+            val target = detect(phoneMenu(gap = gap))
+            assertNotNull("gap $gap", target)
+            assertEquals(730.0, target!!.y.toDouble(), 5.0)
+        }
+    }
+
+    @Test fun recoveryOnMenuRequiresBothMapAndList() {
+        fun visible(rail: Boolean, twoRows: Boolean) =
+            CaptureContent.fromBgr(phoneMenu(rail = rail, twoRows = twoRows), 2640, 1216)
+                .use { vision.isMap(it.captureRectArea) }
+        assertTrue(visible(true, true))
+        assertFalse(visible(false, true))
+        assertFalse(visible(true, false))
+    }
+
+    @Test fun plainMapAndOtherListsDoNotTriggerPhoneFallback() {
+        assertNull(detect(phoneMenu(rail = false)))
+        assertNull(detect(phoneMenu(twoRows = false)))
+        assertNull(detect(phoneMenu(background = false)))
+        assertNull(detect(phoneMenu(cyan = false)))
     }
 
     companion object {

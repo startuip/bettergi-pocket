@@ -36,7 +36,7 @@ internal class QuickTeleportVision(
     private val pin by lazy { load("teleport_button.png") }
     private val icons by lazy {
         optionNames().sortedBy { COMMON.indexOf(it).let { i -> if (i < 0) Int.MAX_VALUE else i } }
-            .map { load("options/$it") }
+            .map { it to load("options/$it") }
     }
 
     private fun mapScale(area: ImageRegion): Double? {
@@ -53,19 +53,62 @@ internal class QuickTeleportVision(
         val zoomBox = IntRect(0, h / 4, w / 6, h / 2)
         return scales.firstOrNull { match(gray, gear, gearBox, it, Threshold.MAP_CHROME) != null }
             ?: scales.firstOrNull { match(gray, slider, zoomBox, it, 0.88) != null }
+            ?: zoomRailScale(gray, scale)
     }
 
-    // 横屏复核时额外检查右侧控件，单独出现齿轮或关闭按钮均不作为游戏证据。
-    fun isMap(area: ImageRegion): Boolean {
-        val ui = mapScale(area) ?: return false
-        val w = area.width
-        val h = area.height
-        val gray = area.cacheGreyMatSafe
-        return match(gray, close, IntRect(w * 4 / 5, 0, w / 5, h / 6), ui, Threshold.MAP_CHROME) != null ||
-            match(gray, pin, IntRect(w / 2, h * 4 / 5, w / 2, h / 5), ui, Threshold.TELEPORT_BUTTON) != null
+    // 重叠菜单会隐去齿轮并压暗滑块。缩放条两端仍为同一列的菱形，中间有深色轨道。
+    // 用端点间距标定这个界面的缩放比例，不能仅凭一个亮点放行。
+    private fun zoomRailScale(gray: Mat, scale: Double): Double? {
+        val h = gray.rows()
+        val top = h * 32 / 100
+        val view = gray.submat(top, h - top, 0, gray.cols() / 6)
+        val mask = Mat()
+        val hierarchy = Mat()
+        val contours = ArrayList<MatOfPoint>()
+        try {
+            Imgproc.threshold(view, mask, 164.0, 255.0, Imgproc.THRESH_BINARY)
+            Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+            val ends = contours.mapNotNull { contour ->
+                val r = Imgproc.boundingRect(contour)
+                if (r.width.toDouble() !in 32 * scale..72 * scale || abs(r.width - r.height) > 9 * scale ||
+                    Imgproc.contourArea(contour) / r.area() !in 0.30..0.70
+                ) return@mapNotNull null
+                IntRect(r.x, top + r.y, r.width, r.height)
+            }
+            for (a in ends) {
+                if (a.centerY > h * 0.45) continue
+                for (b in ends) {
+                    val gap = b.centerY - a.centerY
+                    if (gap.toDouble() !in 330 * scale..480 * scale ||
+                        abs(a.centerX - b.centerX) > 6 * scale || abs(a.width - b.width) > 10 * scale ||
+                        abs(a.centerY + b.centerY - h) > h * 0.035
+                    ) continue
+                    val half = (gap / 90).coerceAtLeast(1)
+                    val x = (a.centerX + b.centerX) / 2
+                    val strip = gray.submat(a.centerY + gap / 8, b.centerY - gap / 8, x - half, x + half)
+                    try {
+                        if (Core.mean(strip).`val`[0] < 105.0) return gap / 380.0
+                    } finally { strip.release() }
+                }
+            }
+            return null
+        } finally {
+            contours.forEach { it.release() }
+            mask.release()
+            hierarchy.release()
+            view.release()
+        }
     }
 
-    fun detect(area: ImageRegion): TeleportTarget? {
+    private data class MapView(val target: TeleportTarget?)
+
+    // 重叠列表出现时右上关闭和底部传送按钮都可能消失，左侧控件和完整列表可共同确认地图。
+    fun isMap(area: ImageRegion): Boolean = inspect(area, null) != null
+
+    fun detect(area: ImageRegion, onMiss: ((String) -> Unit)? = null): TeleportTarget? =
+        inspect(area, onMiss)?.target
+
+    private fun inspect(area: ImageRegion, onMiss: ((String) -> Unit)?): MapView? {
         val ui = mapScale(area) ?: return null
         val gray = area.cacheGreyMatSafe
         val w = area.width
@@ -73,52 +116,87 @@ internal class QuickTeleportVision(
 
         val buttonBox = IntRect(w / 2, h * 4 / 5, w / 2, h / 5)
         val button = match(gray, pin, buttonBox, ui, Threshold.TELEPORT_BUTTON)
-        if (button != null) return TeleportTarget(TeleportStep.CONFIRM, button.centerX, button.centerY)
+        if (button != null) return MapView(TeleportTarget(TeleportStep.CONFIRM, button.centerX, button.centerY))
 
         // 普通浏览状态下，地图上也遍布锚点和地名，不能把它们当作可点击列表。
         val closeBox = IntRect(w * 4 / 5, 0, w / 5, h / 6)
-        if (match(gray, close, closeBox, ui, Threshold.MAP_CHROME) != null) return null
-        return firstOption(gray, ui * 1904 / 1080)
+        if (match(gray, close, closeBox, ui, Threshold.MAP_CHROME) != null) return MapView(null)
+        val option = firstOption(area, ui * 1904 / 1080, onMiss) ?: return null
+        return MapView(option)
     }
 
-    private fun firstOption(gray: Mat, scale: Double): TeleportTarget? {
+    private fun firstOption(area: ImageRegion, scale: Double, onMiss: ((String) -> Unit)?): TeleportTarget? {
+        val gray = area.cacheGreyMatSafe
         val labels = listLabels(gray, scale)
+        var paired = false
         for (label in labels) {
             // 至少两行左对齐、间距相近的白字，只有带已知图标的行才允许点。
             val aligned = labels.any {
                 abs(it.x - label.x) <= 16 * scale && abs(it.centerY - label.centerY).toDouble() in 42 * scale..145 * scale
             }
-            if (!aligned) continue
+            if (!aligned && !hasAdjacentLabel(gray, label, scale)) continue
+            paired = true
             val box = IntRect(
                 label.x - (92 * scale).toInt(), label.centerY - (42 * scale).toInt(),
                 (92 * scale).toInt(), (84 * scale).toInt(),
             )
-            for (icon in icons) {
-                if (ICON_RATIOS.any { match(gray, icon, box, scale * it, 0.86) != null }) {
-                    return TeleportTarget(TeleportStep.OPTION, label.centerX, label.centerY)
+            for ((name, icon) in icons) {
+                val waypoint = name == "TeleportWaypoint.png"
+                for (ratio in ICON_RATIOS) {
+                    val hit = match(gray, icon, box, scale * ratio, if (waypoint) 0.70 else 0.86) ?: continue
+                    if (hit.score >= 0.86 || waypoint && waypointColors(area.srcMat, label, hit)) {
+                        return TeleportTarget(TeleportStep.OPTION, label.centerX, label.centerY)
+                    }
                 }
             }
         }
+        onMiss?.invoke(if (paired) "已检测到多行选项，未匹配传送图标" else "已检测到地图控件，等待重叠列表或传送按钮")
         return null
     }
 
+    // 手机版锚点的宽高和抗锯齿会随缩放变化。较弱的形状匹配还须同时满足蓝芯、白尖和文字位置。
+    private fun waypointColors(bgr: Mat, label: IntRect, hit: TemplateHit): Boolean {
+        if (abs(label.centerY - hit.centerY) > hit.height / 4 ||
+            (label.x - hit.centerX).toDouble() !in hit.height * 0.48..hit.height * 1.12
+        ) return false
+        fun mean(from: Double, to: Double): DoubleArray {
+            val roi = bgr.submat(hit.y + (hit.height * from).toInt(), hit.y + (hit.height * to).toInt(),
+                hit.x + hit.width / 3, hit.x + hit.width * 2 / 3)
+            return try { Core.mean(roi).`val` } finally { roi.release() }
+        }
+        val (blue, green, red) = mean(0.36, 0.51)
+        if (blue < 160 || green < 112 || blue - red < 64 || green - red < 32) return false
+        return mean(0.60, 0.78).take(3).all { it > 185 }
+    }
+
+    // 秘境的菱形边框可能和首字粘连。只重查相邻行的文字列，不把左侧图标一起合并。
+    private fun hasAdjacentLabel(gray: Mat, label: IntRect, scale: Double): Boolean {
+        val radius = (141 * scale).roundToInt()
+        val column = IntRect(label.x, label.centerY - radius, (200 * scale).roundToInt(), radius * 2)
+            .clampTo(gray.cols(), gray.rows())
+        return listLabels(gray, scale, column).any {
+            abs(it.x - label.x) <= 8 * scale && abs(it.centerY - label.centerY).toDouble() in 70 * scale..105 * scale
+        }
+    }
+
     // 先合并白色字形并检查深色行底，再在文字左侧匹配小图标，避免每帧全图跑 OCR。
-    private fun listLabels(gray: Mat, scale: Double): List<IntRect> {
-        val left = gray.cols() * 2 / 5
-        val top = gray.rows() / 14
-        val view = gray.submat(top, gray.rows() - top, left, gray.cols())
+    private fun listLabels(gray: Mat, scale: Double, column: IntRect? = null): List<IntRect> {
+        val left = column?.x ?: (gray.cols() * 2 / 5)
+        val top = column?.y ?: (gray.rows() / 14)
+        val minX = if (column == null) 55 * scale else 0.0
+        val view = gray.submat(top, column?.bottom ?: (gray.rows() - top), left, column?.right ?: gray.cols())
         val mask = Mat()
         val hierarchy = Mat()
         val contours = ArrayList<MatOfPoint>()
-        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size((15 * scale).roundToInt().toDouble(), 3.0))
+        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size((9 * scale).roundToInt().toDouble(), 3.0))
         try {
-            Imgproc.threshold(view, mask, 211.0, 255.0, Imgproc.THRESH_BINARY)
+            Imgproc.threshold(view, mask, 201.0, 255.0, Imgproc.THRESH_BINARY)
             Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_CLOSE, kernel)
             Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
             return contours.mapNotNull { contour ->
                 val r = Imgproc.boundingRect(contour)
                 if (r.height.toDouble() !in 13 * scale..44 * scale || r.width.toDouble() !in 32 * scale..440 * scale ||
-                    r.width < r.height * 1.4 || r.x < 55 * scale
+                    r.width < r.height * 1.4 || r.x < minX
                 ) return@mapNotNull null
                 val y = r.y + r.height / 2
                 val pad = (26 * scale).roundToInt()

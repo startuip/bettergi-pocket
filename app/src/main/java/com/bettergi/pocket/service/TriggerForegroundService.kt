@@ -163,6 +163,7 @@ class TriggerForegroundService : Service() {
                 AutoPickFeature(),
                 QuickTeleportFeature(
                     detect = mapVision::detect,
+                    diagnostic = { runtimeLog.record(it) },
                     currentSettings = settingsRepository::get,
                     gameWindow = { visibleGameWindow()?.state ?: GameWindow.OTHER },
                     log = { overlayController.log(it) },

@@ -25,7 +25,11 @@ class QuickTeleportFeatureTest {
     private val clicks = mutableListOf<ClickAction>()
     private val logs = mutableListOf<String>()
     private var checks = 0
-    private val feature = QuickTeleportFeature({ checks++; target }, { settings }, { window }, logs::add, { time })
+    private val diagnostics = mutableListOf<String>()
+    private val feature = QuickTeleportFeature(
+        { _, miss -> checks++; target.also { if (it == null) miss("等待列表") } },
+        { settings }, { window }, logs::add, diagnostics::add, { time },
+    )
 
     private fun frame(index: Int, elapsed: Long = 300, fresh: Boolean = true, generation: Long = 0) {
         time += elapsed
@@ -136,6 +140,47 @@ class QuickTeleportFeatureTest {
         assertEquals(1, clicks.size)
         frame(4)
         assertEquals(2, clicks.size)
+    }
+
+    @Test fun acceptedOptionThatStaysVisibleMayRetryOnceAfterTwoNewFrames() {
+        target = option
+        frame(1)
+        frame(2)
+        clicks.single().onDispatched!!.invoke(true)
+        repeat(4) { frame(3 + it) }
+        assertEquals(1, clicks.size)
+        frame(7, 200)
+        assertEquals(2, clicks.size)
+        clicks.last().onDispatched!!.invoke(true)
+        assertTrue(logs.last().contains("重试选择传送项"))
+        repeat(10) { frame(8 + it) }
+        assertEquals(2, clicks.size)
+        target = confirm
+        frame(18)
+        assertEquals(3, clicks.size)
+        assertEquals(1000, clicks.last().y)
+    }
+
+    @Test fun movingToAnotherListRequiresNewVerificationWithoutWaitingForOldMenu() {
+        target = option
+        frame(1)
+        frame(2)
+        clicks.single().onDispatched!!.invoke(true)
+        target = option.copy(y = 580)
+        frame(3)
+        assertEquals(1, clicks.size)
+        frame(4)
+        assertEquals(725, clicks.last().y)
+        window = GameWindow.OTHER
+        assertFalse(clicks.last().canExecute!!.invoke())
+    }
+
+    @Test fun listDiagnosticsAreRateLimitedAndStayOutOfOverlay() {
+        target = null
+        repeat(11) { frame(it) }
+        assertEquals(2, diagnostics.size)
+        assertTrue(logs.isEmpty())
+        assertTrue(clicks.isEmpty())
     }
 
     companion object {
