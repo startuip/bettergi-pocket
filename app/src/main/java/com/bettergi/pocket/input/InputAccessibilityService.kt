@@ -18,6 +18,10 @@ import com.bettergi.pocket.genshin.GenshinPackages
 
 class InputAccessibilityService : AccessibilityService() {
     private var composer: GestureComposer? = null
+    private val homePackage by lazy {
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        home.resolveActivity(packageManager)?.packageName
+    }
 
     override fun onServiceConnected() {
         composer = GestureComposer(this)
@@ -41,7 +45,15 @@ class InputAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString() ?: return
         if (pkg == packageName || pkg in TRANSIENT_PACKAGES) return
         val age = (SystemClock.uptimeMillis() - event.eventTime).coerceAtLeast(0L)
-        lastWindow = WindowObservation(pkg, System.currentTimeMillis() - age)
+        val tentative = GameWindow.tentativeWindow(pkg, event.className?.toString().orEmpty(), event.isFullScreen, homePackage)
+        val time = System.currentTimeMillis() - age
+        val previous = lastWindow
+        if (previous != null) {
+            if (time < previous.timeMs) return
+            // 已明确切到桌面或其它应用时，后续浮层不能让流程恢复点击。
+            if (tentative && !previous.tentative && !GenshinPackages.isGenshinPackage(previous.packageName)) return
+        }
+        lastWindow = WindowObservation(pkg, time, tentative)
     }
 
     override fun onInterrupt() {
@@ -87,6 +99,7 @@ class InputAccessibilityService : AccessibilityService() {
         private const val KEY_CONNECTED = "connected"
         private const val KEY_LAST_PACKAGE = "last_package"
         private const val KEY_WINDOW_TIME = "window_time"
+        private const val KEY_TENTATIVE = "tentative"
         private const val KEY_X = "x"
         private const val KEY_Y = "y"
         private const val KEY_X2 = "x2"
@@ -136,13 +149,13 @@ class InputAccessibilityService : AccessibilityService() {
             return remoteStatus()?.getBoolean(KEY_CONNECTED, false) == true
         }
 
-        internal fun gameWindow(): GameWindow = windowSnapshot().state
-
         internal fun windowSnapshot(): WindowSnapshot {
             val window = if (instance != null) lastWindow else {
                 val status = remoteStatus() ?: return WindowSnapshot(GameWindow.DISCONNECTED)
                 if (!status.getBoolean(KEY_CONNECTED)) return WindowSnapshot(GameWindow.DISCONNECTED)
-                status.getString(KEY_LAST_PACKAGE)?.let { WindowObservation(it, status.getLong(KEY_WINDOW_TIME)) }
+                status.getString(KEY_LAST_PACKAGE)?.let {
+                    WindowObservation(it, status.getLong(KEY_WINDOW_TIME), status.getBoolean(KEY_TENTATIVE))
+                }
             }
             return GameWindow.snapshot(usageForeground(), window)
         }
@@ -296,6 +309,7 @@ class InputAccessibilityService : AccessibilityService() {
                     lastWindow?.let {
                         putString(KEY_LAST_PACKAGE, it.packageName)
                         putLong(KEY_WINDOW_TIME, it.timeMs)
+                        putBoolean(KEY_TENTATIVE, it.tentative)
                     }
                 }
                 METHOD_CLICK -> okBundle(

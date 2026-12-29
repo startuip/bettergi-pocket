@@ -31,13 +31,14 @@ class AutoEnterGameFeatureTest {
     private val logs = mutableListOf<String>()
     private var visible = true
     private var unknown = false
+    private var overlay = false
     private var change = 1L
     private var lookups = 0
     private fun snapshot() = if (!visible) null else WindowSnapshot(when {
-        unknown -> GameWindow.UNKNOWN
+        unknown || overlay -> GameWindow.UNKNOWN
         foreground -> GameWindow.GAME
         else -> GameWindow.OTHER
-    }, change)
+    }, change, tentative = overlay)
     private var feature = AutoEnterGameFeature(
         { lookups++; inGame }, { settings }, ::snapshot, logs::add, { time }, statuses::add,
     )
@@ -152,6 +153,65 @@ class AutoEnterGameFeatureTest {
         settings = settings.copy(autoEnterSession = 2)
         pending.removeAt(0).run()
         assertEquals(1, clicks.size)
+    }
+
+    @Test
+    fun `repeated floating windows do not produce false leave and return logs`() {
+        inGame = true
+        tick(1)
+        overlay = true
+        repeat(25) { cycle ->
+            change++
+            time += 2_000
+            tick(2 + cycle * 2)
+            time += 200
+            tick(3 + cycle * 2)
+            time += 1_600
+            assertFalse(feature.isEnabled(settings))
+        }
+        assertEquals(listOf(EntryStatus.FOREGROUND, EntryStatus.PLAYING), statuses)
+        assertTrue(logs.none { "已离开" in it || "已回到" in it })
+        assertTrue(clicks.isEmpty())
+    }
+
+    @Test
+    fun `a reused screenshot cannot confirm a floating window and timeout needs no frame`() {
+        inGame = true
+        tick(1)
+        overlay = true
+        time = 200
+        tick(2)
+        time = 400
+        tick(2)
+        time = 600
+        tick(3, fresh = false)
+        assertEquals(EntryStatus.PLAYING, statuses.last())
+        time = 1_200
+        feature.isEnabled(settings)
+        assertEquals(EntryStatus.AWAY, statuses.last())
+        time += 200
+        tick(4)
+        assertEquals(EntryStatus.AWAY, statuses.last())
+        time += 200
+        tick(5)
+        assertEquals(EntryStatus.PLAYING, statuses.last())
+    }
+
+    @Test
+    fun `real app switch preempts a pending overlay check`() {
+        inGame = true
+        tick(1)
+        overlay = true
+        time = 200
+        tick(2)
+        overlay = false
+        foreground = false
+        time = 400
+        feature.isEnabled(settings)
+        assertEquals(EntryStatus.AWAY, statuses.last())
+        time = 600
+        tick(3)
+        assertEquals(EntryStatus.AWAY, statuses.last())
     }
 
     @Test

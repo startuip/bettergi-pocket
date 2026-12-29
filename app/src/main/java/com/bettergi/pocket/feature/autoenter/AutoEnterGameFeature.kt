@@ -46,6 +46,7 @@ internal class AutoEnterGameFeature(
     private var observed: WindowSnapshot? = null
     private var status: EntryStatus? = null
     private var confirmUntil = 0L
+    private var verifyWindowBy = 0L
     private var entered = false
     @Volatile private var epoch = 0L
     @Volatile private var recognizing = false
@@ -70,6 +71,12 @@ internal class AutoEnterGameFeature(
         confirmUntil = 0L
         nextCheck = 0L
         nextOcr = 0L
+        if (value?.tentative == true && status == EntryStatus.PLAYING) {
+            // 临时窗口使排队的点击立即失效。保留显示，等待两张新画面；无帧也必须能超时。
+            if (verifyWindowBy == 0L) verifyWindowBy = now() + WINDOW_CHECK_MS
+            return
+        }
+        verifyWindowBy = 0L
         when {
             value == null || value.state == GameWindow.OTHER -> {
                 if (entered || previous?.state == GameWindow.GAME || status == EntryStatus.AWAY) {
@@ -97,6 +104,7 @@ internal class AutoEnterGameFeature(
             entered = false
             status = null
             observed = null
+            verifyWindowBy = 0L
         }
         if (!entered && time >= deadline) {
             report(EntryStatus.TIMEOUT, "自动进入游戏已超时，重新开启可重试")
@@ -107,7 +115,12 @@ internal class AutoEnterGameFeature(
             nextPoll = time + POLL_MS
             observe(window())
         }
-        return status != EntryStatus.PLAYING && observed != null && time >= nextCheck
+        if (verifyWindowBy != 0L && time >= verifyWindowBy) {
+            verifyWindowBy = 0L
+            confirmUntil = 0L
+            report(EntryStatus.AWAY, "已离开原神画面")
+        }
+        return (status != EntryStatus.PLAYING || verifyWindowBy != 0L) && observed != null && time >= nextCheck
     }
 
     override fun onTick(tick: FeatureTick, settings: TriggerSettings, actions: ActionEmitter) {
@@ -137,6 +150,7 @@ internal class AutoEnterGameFeature(
                 return
             }
             val returning = entered
+            verifyWindowBy = 0L
             entered = true
             epoch++
             report(EntryStatus.PLAYING, if (returning) "已回到游戏" else "已进入游戏，本次自动进入结束")
@@ -215,6 +229,7 @@ internal class AutoEnterGameFeature(
         }
 
         private const val POLL_MS = 200L
+        private const val WINDOW_CHECK_MS = 900L
         private const val CONFIRM_MS = 1_200L
         private const val INTERVAL_MS = 500L
         private const val RETRY_MS = 2_000L

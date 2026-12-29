@@ -40,6 +40,8 @@ class AutoSkipFeature internal constructor(
     private var lastFrameAt = 0L
     private var nextOptionClickAtMs = 0L
     private var lastDialogueAtMs = 0L
+    private var lastUncertainTalkFrame: Int? = null
+    private var lastUncertainTalkAt = 0L
     private var nextExpeditionCheckAtMs = 0L
     private var guildMenuSeen = false
     private var nextHistoryRetry = 0L
@@ -77,8 +79,10 @@ class AutoSkipFeature internal constructor(
             lastNarrationFrame = null
             confirmNarrationUntil = 0L
             nextNarrationTap = 0L
+            lastUncertainTalkFrame = null
         }
         lastFrameAt = start
+        if (!talk) lastUncertainTalkFrame = null
         if (input.waiting(start)) return
         if (!talk && !guild.active) {
             if (start >= nextOptionClickAtMs && start >= nextNarrationTap && content.frameIndex != lastNarrationFrame) {
@@ -148,12 +152,33 @@ class AutoSkipFeature internal constructor(
                 }
             }
         }
+        // 普通剧情和快跳也需要前台保护。临时窗口下必须在两张不同的新帧上看到对话。
+        val state = gameWindow()
+        val verified = when (state) {
+            GameWindow.UNKNOWN -> {
+                if (!tick.fresh || lastUncertainTalkFrame == content.frameIndex) return
+                val matched = lastUncertainTalkFrame != null && start - lastUncertainTalkAt <= GuildInput.MAX_FRAME_AGE_MS
+                lastUncertainTalkFrame = content.frameIndex
+                lastUncertainTalkAt = start
+                matched
+            }
+            else -> {
+                lastUncertainTalkFrame = null
+                state == GameWindow.GAME
+            }
+        }
+        if (!verified) return
+        val currentSession = session
+        val valid = {
+            now() - start <= GuildInput.MAX_FRAME_AGE_MS && canClick() && canClaim(currentSession) &&
+                gameWindow() == state
+        }
         if (top == null) {
             missedOptions = 0
             if (guildMenuSeen && !guild.active) return
             if (settings.quickSkipDialogueEnabled) {
                 val (x, y) = screenBottomCenter(tick.screenWidth, tick.screenHeight)
-                actions.emit(ClickAction(x, y, canExecute = canClick))
+                actions.emit(ClickAction(x, y, canExecute = valid))
             }
             return
         }
@@ -161,8 +186,9 @@ class AutoSkipFeature internal constructor(
         missedOptions = 0
         val (x, y) = top.centerOnNativeCapture()
         events?.onChatIconsRecognized(hits.size, x, y)
-        actions.emit(ClickAction(x, y, canExecute = canClick))
-        events?.onChatIconClicked(x, y)
+        actions.emit(ClickAction(x, y, canExecute = valid, onDispatched = { accepted ->
+            if (accepted) events?.onChatIconClicked(x, y)
+        }))
         nextOptionClickAtMs = now() + OPTION_CLICK_COOLDOWN_MS
     }
 

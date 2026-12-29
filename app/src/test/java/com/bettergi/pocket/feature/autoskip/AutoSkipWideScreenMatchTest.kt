@@ -434,6 +434,39 @@ class AutoSkipWideScreenMatchTest {
     }
 
     @Test
+    fun `daily reward can continue through a floating overlay with a confirmed pair of menu frames`() {
+        val run = DialogueRun()
+        run.window = GameWindow.UNKNOWN
+        run.menu(expeditionColor = Color.WHITE).use {
+            run.tick(it)
+            run.tick(it, 500)
+            assertTrue(run.clicks.isEmpty())
+        }
+        run.menu(expeditionColor = Color.WHITE).use { run.tick(it, 500) }
+        run.page(Triple(640, 105, "获得奖励"), Triple(640, 445, "确定"))
+        run.assertTaps(listOf(801 to 87, 640 to 445))
+    }
+
+    @Test
+    fun `quick skip requires fresh dialogue behind overlay and cancels on switching apps`() {
+        val run = DialogueRun()
+        run.window = GameWindow.UNKNOWN
+        fun dialogue() = run.menu(daily = false, expedition = false, greeting = false)
+        dialogue().use {
+            run.tick(it)
+            run.tick(it, 120)
+        }
+        assertTrue(run.clicks.isEmpty())
+        dialogue().use { run.tick(it, 120) }
+        val queued = run.clicks.single().canExecute!!
+        assertTrue(queued())
+        run.window = GameWindow.OTHER
+        assertTrue(!queued())
+        dialogue().use { run.tick(it, 120) }
+        assertEquals(1, run.clicks.size)
+    }
+
+    @Test
     fun `unknown package needs two distinct matching menu frames`() {
         val run = DialogueRun()
         run.window = GameWindow.UNKNOWN

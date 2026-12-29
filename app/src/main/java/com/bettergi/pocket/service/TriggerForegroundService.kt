@@ -25,7 +25,9 @@ import com.bettergi.pocket.feature.autoskip.isDialogueScene
 import com.bettergi.pocket.genshin.GenshinLaunchMonitor
 import com.bettergi.pocket.genshin.GenshinLauncher
 import com.bettergi.pocket.input.AccessibilityAutomationController
+import com.bettergi.pocket.input.GameWindow
 import com.bettergi.pocket.input.InputAccessibilityService
+import com.bettergi.pocket.input.WindowSnapshot
 import com.bettergi.pocket.overlay.OverlayWindowController
 import com.bettergi.pocket.pathing.PathingController
 import com.bettergi.pocket.pathing.PathingLayout
@@ -130,13 +132,7 @@ class TriggerForegroundService : Service() {
                             isDialogueScene(content, recognitionAssets)
                     },
                     currentSettings = settingsRepository::get,
-                    window = {
-                        val size = captureController.capturedSize()
-                        if (shutDown || !captureController.isContentVisible() ||
-                            resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT ||
-                            size == null || size.first <= size.second
-                        ) null else InputAccessibilityService.windowSnapshot()
-                    },
+                    window = ::visibleGameWindow,
                     onStatus = overlayController::setEntryStatus,
                     log = { overlayController.log(it) },
                 ),
@@ -151,7 +147,7 @@ class TriggerForegroundService : Service() {
                         settingsRepository.get().dialogueSession == session &&
                             !com.bettergi.pocket.pathing.TaskGate.exclusiveRunning
                     },
-                    gameWindow = { InputAccessibilityService.gameWindow() },
+                    gameWindow = { visibleGameWindow()?.state ?: GameWindow.OTHER },
                 ),
             ),
             actionController = AccessibilityAutomationController(overlayController) { runtimeLog.record(it, "WARN") },
@@ -159,6 +155,31 @@ class TriggerForegroundService : Service() {
         if (BuildConfig.PATHING_ENABLED) initializePathing()
         settingsRepository.addListener(settingsListener)
         genshinLaunchMonitor.start()
+    }
+
+    @Volatile private var lastWindowReason: String? = null
+
+    private fun visibleGameWindow(): WindowSnapshot? {
+        val size = captureController.capturedSize()
+        val visible = !shutDown && captureController.isContentVisible() &&
+            resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT &&
+            size != null && size.first > size.second
+        val window = if (visible) InputAccessibilityService.windowSnapshot() else null
+        if (runtimeLog.recording) {
+            val reason = when {
+                window == null -> "共享不可见或非横屏"
+                window.tentative -> "临时窗口，等待游戏画面复核"
+                window.state == GameWindow.GAME -> "原神窗口"
+                window.state == GameWindow.OTHER -> "其它应用窗口"
+                window.state == GameWindow.DISCONNECTED -> "无障碍未连接"
+                else -> "未获取窗口信息"
+            }
+            if (lastWindowReason != reason) {
+                lastWindowReason = reason
+                runtimeLog.record("前台判断：$reason")
+            }
+        }
+        return window
     }
 
     private fun initializePathing() {
