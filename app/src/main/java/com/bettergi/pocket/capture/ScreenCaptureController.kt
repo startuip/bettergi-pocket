@@ -31,11 +31,21 @@ private data class DisplaySpec(
 
 class ScreenCaptureController(
     private val context: Context,
+    private val onRecoveryWarning: (String) -> Unit = {},
     private val onStoppedExternally: () -> Unit = {},
 ) {
     private val lock = Any()
     private val runtimeLog = (context.applicationContext as PocketApplication).runtimeLog
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val recovery = LandscapeRecovery()
+    @Volatile internal var generation = 0L
+        private set
+
+    fun isCurrent(value: Long): Boolean = generation == value
+
+    fun confirmGameFrame(value: Long) = synchronized(lock) {
+        if (isCurrent(value) && recovery.confirmed()) runtimeLog.record("横屏恢复：已重新识别游戏画面")
+    }
 
     private var contentVisible = false
     private var mediaProjection: MediaProjection? = null
@@ -87,7 +97,9 @@ class ScreenCaptureController(
                         if (mediaProjection === projection && contentVisible != isVisible) {
                             contentVisible = isVisible
                             runtimeLog.record(if (isVisible) "共享画面恢复可见" else "共享画面不可见")
-                            hasCachedFrame = false
+                            invalidateFramesLocked()
+                            val reader = imageReader
+                            recovery.resized(isVisible && reader != null && reader.width > reader.height, SystemClock.elapsedRealtime())
                             discardLatestImages()
                         }
                     }
@@ -148,12 +160,37 @@ class ScreenCaptureController(
             try {
                 val width = image.width
                 val height = image.height
+                if (width != imageReader?.width || height != imageReader?.height ||
+                    image.planes.firstOrNull()?.pixelStride != 4) {
+                    maybeRecoverStalledReaderLocked(SystemClock.elapsedRealtime())
+                    return null
+                }
                 val packed = rgbaScratch(width * height * 4)
+                hasCachedFrame = false
                 MatOps.copyRgbaImage(image, packed)
+                val now = SystemClock.elapsedRealtime()
+                if (lastFrameElapsedMs == 0L) {
+                    runtimeLog.record("收到共享首帧 ${width}x$height，等待 ${now - displayCreatedElapsedMs}ms")
+                }
+                when (recovery.frame(packed, width, height, now)) {
+                    LandscapeRecovery.Decision.RECONNECT -> {
+                        runtimeLog.record("横屏恢复：${recovery.description}，重新连接采集画面", "WARN")
+                        scheduleReconnectLocked(requireStall = false)
+                        return null
+                    }
+                    LandscapeRecovery.Decision.REPORT -> {
+                        val reason = recovery.description
+                        val expected = generation
+                        mainHandler.post {
+                            if (isCurrent(expected)) onRecoveryWarning("横屏恢复：$reason，若识别停滞请重新共享屏幕")
+                        }
+                    }
+                    LandscapeRecovery.Decision.NONE -> Unit
+                }
                 cachedWidth = width
                 cachedHeight = height
                 hasCachedFrame = true
-                lastFrameElapsedMs = SystemClock.elapsedRealtime()
+                lastFrameElapsedMs = now
                 val bgr = MatOps.rgbaToBgr(width, height, packed)
                 if (lastFrameElapsedMs - calibrationElapsedMs >= 3000L) {
                     calibrationElapsedMs = lastFrameElapsedMs
@@ -176,6 +213,7 @@ class ScreenCaptureController(
                     height = height,
                     bgr = bgr,
                     sequence = frameSequence,
+                    generation = generation,
                 )
             } finally {
                 image.close()
@@ -193,6 +231,7 @@ class ScreenCaptureController(
             bgr = MatOps.rgbaToBgr(cachedWidth, cachedHeight, rgbaScratch),
             sequence = frameSequence,
             fresh = false,
+            generation = generation,
         )
     }
 
@@ -251,6 +290,7 @@ class ScreenCaptureController(
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, IMAGE_READER_MAX_IMAGES)
         imageReader = reader
         displayCreatedElapsedMs = SystemClock.elapsedRealtime()
+        recovery.resized(width > height, displayCreatedElapsedMs)
         virtualDisplay = projection.createVirtualDisplay(
             "BetterGIPocketShare",
             width,
@@ -268,24 +308,66 @@ class ScreenCaptureController(
      * 选单个应用或旋转时，系统会回调新尺寸，只能 resize 现有 VirtualDisplay 并换 ImageReader。
      */
     private fun resizeCapturedContentLocked(width: Int, height: Int) {
-        val display = virtualDisplay ?: return
         if (width <= 0 || height <= 0) return
-        val current = imageReader
-        if (current != null && current.width == width && current.height == height) return
+        val current = imageReader ?: return
+        if (current.width == width && current.height == height) return
+        if (!replaceReaderLocked(width, height)) return
+        recovery.resized(width > height, displayCreatedElapsedMs)
+        runtimeLog.record("共享画面尺寸变更 ${width}x$height")
+    }
 
+    private fun invalidateFramesLocked() {
+        generation++
         GameUiCalibration.clear()
         calibrationElapsedMs = 0L
         hasCachedFrame = false
-        Log.i(TAG, "captured content resized to ${width}x$height")
-        runtimeLog.record("共享画面尺寸变更 ${width}x$height")
-        val newReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, IMAGE_READER_MAX_IMAGES)
-        display.setSurface(newReader.surface)
-        display.resize(width, height, densityDpi)
-        imageReader = newReader
-        lastRecoverElapsedMs = SystemClock.elapsedRealtime()
+        cachedWidth = 0
+        cachedHeight = 0
+        lastFrameElapsedMs = 0L
+        displayCreatedElapsedMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun replaceReaderLocked(width: Int, height: Int): Boolean {
+        val display = virtualDisplay ?: return false
+        val current = imageReader ?: return false
+        invalidateFramesLocked()
+        lastRecoverElapsedMs = displayCreatedElapsedMs
+        var replacement: ImageReader? = null
         try {
-            current?.close()
-        } catch (_: Throwable) {
+            replacement = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, IMAGE_READER_MAX_IMAGES)
+            // 先解除旧 Surface，再调整同一个 VirtualDisplay，最后绑定尺寸一致的新 Surface。
+            display.setSurface(null)
+            display.resize(width, height, densityDpi)
+            display.setSurface(replacement.surface)
+            imageReader = replacement
+        } catch (e: RuntimeException) {
+            runCatching {
+                display.resize(current.width, current.height, densityDpi)
+                display.setSurface(current.surface)
+            }
+            replacement?.close()
+            runtimeLog.error("重连共享画面失败", e)
+            onRecoveryWarning("无法恢复采集尺寸，请重新共享屏幕")
+            return false
+        }
+        current.close()
+        return true
+    }
+
+    // 等 acquireLatestBgr 释放手中的 Image。旋转、停止或重新授权后旧请求自动失效。
+    private fun scheduleReconnectLocked(requireStall: Boolean) {
+        val expected = generation
+        val sequence = frameSequence
+        mainHandler.post {
+            synchronized(lock) {
+                val reader = imageReader ?: return@synchronized
+                if (!isCurrent(expected) || !contentVisible) return@synchronized
+                if (requireStall && frameSequence != sequence) return@synchronized
+                if (!requireStall && !recovery.active) return@synchronized
+                if (replaceReaderLocked(reader.width, reader.height)) {
+                    recovery.readerReplaced(displayCreatedElapsedMs)
+                }
+            }
         }
     }
 
@@ -302,18 +384,7 @@ class ScreenCaptureController(
         lastRecoverElapsedMs = now
         Log.w(TAG, "screen capture produced no frames for ${now - stalledSince}ms, recreating ImageReader")
         runtimeLog.record("共享画面已 ${now - stalledSince}ms 无新帧，尝试恢复", "WARN")
-        val current = imageReader ?: return
-        val width = current.width
-        val height = current.height
-        if (width <= 0 || height <= 0) return
-        val display = virtualDisplay ?: return
-        val newReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, IMAGE_READER_MAX_IMAGES)
-        display.setSurface(newReader.surface)
-        imageReader = newReader
-        try {
-            current.close()
-        } catch (_: Throwable) {
-        }
+        scheduleReconnectLocked(requireStall = true)
     }
 
     private fun stopLocked() {
@@ -348,15 +419,11 @@ class ScreenCaptureController(
         } finally {
             imageReader = null
         }
-        hasCachedFrame = false
-        cachedWidth = 0
-        cachedHeight = 0
-        lastFrameElapsedMs = 0L
+        invalidateFramesLocked()
+        recovery.reset()
         lastRecoverElapsedMs = 0L
         displayCreatedElapsedMs = 0L
         frameSequence = 0L
-        calibrationElapsedMs = 0L
-        GameUiCalibration.clear()
     }
 
     private fun rgbaScratch(size: Int): ByteArray {

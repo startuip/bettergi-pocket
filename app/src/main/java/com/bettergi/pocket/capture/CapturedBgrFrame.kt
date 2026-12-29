@@ -15,4 +15,5 @@ class CapturedBgrFrame(
      */
     val sequence: Long,
     val fresh: Boolean = true,
+    val generation: Long = 0L,
 )

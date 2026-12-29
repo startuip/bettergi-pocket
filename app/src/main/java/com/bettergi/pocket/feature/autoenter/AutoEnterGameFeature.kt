@@ -43,6 +43,7 @@ internal class AutoEnterGameFeature(
     private var nextCheck = 0L
     private var nextOcr = 0L
     private var lastFrame = -1
+    private var captureGeneration = -1L
     private var observed: WindowSnapshot? = null
     private var status: EntryStatus? = null
     private var confirmUntil = 0L
@@ -68,7 +69,8 @@ internal class AutoEnterGameFeature(
         val previous = observed
         observed = value
         epoch++
-        confirmUntil = 0L
+        // 连续的悬浮窗事件会更新时间戳，不要因此丢掉刚刚匹配的第一帧。
+        if (previous?.tentative != true || value?.tentative != true) confirmUntil = 0L
         nextCheck = 0L
         nextOcr = 0L
         if (value?.tentative == true && status == EntryStatus.PLAYING) {
@@ -88,6 +90,7 @@ internal class AutoEnterGameFeature(
                 }
             }
             status == EntryStatus.PLAYING -> Unit
+            entered && value.tentative -> report(EntryStatus.WAITING, "正在重新确认游戏画面")
             value.state == GameWindow.GAME -> report(EntryStatus.FOREGROUND, "原神已在前台，等待游戏画面")
             else -> report(EntryStatus.WAITING, "等待游戏画面，自动点击需要无障碍连接和原神前台确认")
         }
@@ -125,7 +128,14 @@ internal class AutoEnterGameFeature(
 
     override fun onTick(tick: FeatureTick, settings: TriggerSettings, actions: ActionEmitter) {
         val content = tick.content ?: return
-        if (!isEnabled(settings) || !tick.fresh || content.frameIndex == lastFrame) return
+        if (!isEnabled(settings) || !tick.fresh) return
+        if (captureGeneration != tick.generation) {
+            captureGeneration = tick.generation
+            epoch++
+            lastFrame = -1
+            confirmUntil = 0L
+        }
+        if (content.frameIndex == lastFrame) return
         lastFrame = content.frameIndex
         if (tick.screenWidth <= tick.screenHeight) {
             observe(null)
@@ -149,6 +159,7 @@ internal class AutoEnterGameFeature(
                 confirmUntil = start + CONFIRM_MS
                 return
             }
+            tick.gameRecognized = true
             val returning = entered
             verifyWindowBy = 0L
             entered = true

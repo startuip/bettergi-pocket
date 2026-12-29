@@ -87,7 +87,9 @@ class TriggerForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         settingsRepository = TriggerSettingsRepository(applicationContext)
-        captureController = ScreenCaptureController(applicationContext) {
+        captureController = ScreenCaptureController(applicationContext, onRecoveryWarning = {
+            overlayController.log(it, OverlayWindowController.LogLevel.Warning)
+        }) {
             runtimeLog.record("屏幕共享被系统中断", "WARN")
             if (settingsRepository.get().screenShareEnabled) {
                 settingsRepository.setScreenShareEnabled(false)

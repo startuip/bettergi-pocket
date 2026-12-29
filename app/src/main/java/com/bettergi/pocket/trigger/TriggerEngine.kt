@@ -48,6 +48,10 @@ class TriggerEngine(
         }
     }
 
+    private fun actionsFor(generation: Long) = FrameActions(
+        { running && !TaskGate.exclusiveRunning && captureController.isCurrent(generation) }, emitter,
+    )
+
     private val tickRunnable = object : Runnable {
         override fun run() {
             if (!running) return
@@ -71,7 +75,9 @@ class TriggerEngine(
                     handler.postDelayed(this, WAIT_CAPTURE_MS)
                     return
                 }
-                if (enabled.isEmpty()) {
+                val generation = captureController.generation
+                val size = captureController.capturedSize()
+                if (enabled.isEmpty() || size == null || size.first <= size.second) {
                     captureController.discardLatestImages()
                     handler.postDelayed(this, TICK_INTERVAL_MS)
                     return
@@ -81,24 +87,24 @@ class TriggerEngine(
                     val captured = captureController.acquireLatestBgr()
                     if (captured != null) {
                         CaptureContent.fromBgr(captured.bgr, captured.width, captured.height, captured.sequence.toInt()).use { content ->
-                            val tick = FeatureTick(captured.width, captured.height, content, captured.fresh)
-                            enabled.forEach { it.onTick(tick, settings, emitter) }
+                            if (captured.width <= captured.height) return@use
+                            val tick = FeatureTick(captured.width, captured.height, content, captured.fresh, captured.generation)
+                            val actions = actionsFor(tick.generation)
+                            for (feature in enabled) {
+                                if (!captureController.isCurrent(tick.generation)) return@use
+                                feature.onTick(tick, settings, actions)
+                            }
+                            if (tick.fresh && tick.gameRecognized) captureController.confirmGameFrame(tick.generation)
                         }
                     } else {
-                        val size = captureController.capturedSize()
-                        if (size != null) {
-                            val tick = FeatureTick(size.first, size.second, content = null)
-                            enabled.filterNot { it.needsFrame(settings) }
-                                .forEach { it.onTick(tick, settings, emitter) }
-                        }
+                        val tick = FeatureTick(size.first, size.second, content = null, generation = generation)
+                        enabled.filterNot { it.needsFrame(settings) }
+                            .forEach { it.onTick(tick, settings, actionsFor(generation)) }
                     }
                 } else {
                     captureController.discardLatestImages()
-                    val size = captureController.capturedSize()
-                    if (size != null) {
-                        val tick = FeatureTick(size.first, size.second, content = null)
-                        enabled.forEach { it.onTick(tick, settings, emitter) }
-                    }
+                    val tick = FeatureTick(size.first, size.second, content = null, generation = generation)
+                    enabled.forEach { it.onTick(tick, settings, actionsFor(generation)) }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "recognize frame failed", e)

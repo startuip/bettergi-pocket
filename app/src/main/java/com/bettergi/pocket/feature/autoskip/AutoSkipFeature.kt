@@ -12,7 +12,6 @@ import com.bettergi.pocket.settings.TriggerSettings
 import com.bettergi.pocket.trigger.FeatureTick
 import com.bettergi.pocket.trigger.TriggerFeature
 import com.bettergi.pocket.trigger.screenBottomCenter
-import kotlin.math.roundToInt
 
 class AutoSkipFeature internal constructor(
     private val template: (String, ImageRegion) -> RecognitionObject,
@@ -37,6 +36,8 @@ class AutoSkipFeature internal constructor(
     override val key: String = TASK_NAME
     private val guild = GuildRewards(template, mainUi) { events?.onAutoSkipLog(it) }
     private var session = -1L
+    private var captureGeneration = -1L
+    @Volatile private var nextQuickLog = 0L
     private var lastFrameAt = 0L
     private var nextOptionClickAtMs = 0L
     private var lastDialogueAtMs = 0L
@@ -47,9 +48,10 @@ class AutoSkipFeature internal constructor(
     private var nextHistoryRetry = 0L
     private var nextScaleRetry = 0L
     private var missedOptions = 0
-    private var lastNarrationFrame: Int? = null
-    private var confirmNarrationUntil = 0L
-    private var nextNarrationTap = 0L
+    private var lastPromptFrame: Int? = null
+    private var confirmPromptUntil = 0L
+    private var previousSpokenLine = false
+    private var nextPromptTap = 0L
     private val input = GuildInput(now, canClick, canClaim, gameWindow) { events?.onAutoSkipLog(it) }
 
     override fun isEnabled(settings: TriggerSettings): Boolean =
@@ -60,12 +62,19 @@ class AutoSkipFeature internal constructor(
         val content = tick.content ?: return
         val area = content.captureRectArea
         val start = now()
+        val newCapture = captureGeneration != tick.generation || session != settings.dialogueSession
+        if (newCapture) {
+            captureGeneration = tick.generation
+            nextHistoryRetry = 0L
+            nextQuickLog = 0L
+        }
         val history = template("TalkHistory", area)
-        val talk = area.exists(history) || (start >= nextHistoryRetry && run {
-            nextHistoryRetry = start + 350L
-            otherScale(area, history) != null
-        })
-        if (session != settings.dialogueSession || start - lastFrameAt > DIALOGUE_GAP_MS ||
+        val talk = area.exists(history) ||
+            (start >= nextHistoryRetry && otherScale(area, history, HISTORY_SCALES) != null)
+        // 命中后下一张新帧仍需按相同尺度复核。只对连续未匹配的画面降频。
+        if (talk) nextHistoryRetry = 0L else if (start >= nextHistoryRetry) nextHistoryRetry = start + 350L
+        if (talk && tick.fresh) tick.gameRecognized = true
+        if (newCapture || start - lastFrameAt > DIALOGUE_GAP_MS ||
             (talk && !guild.active && start - lastDialogueAtMs > DIALOGUE_GAP_MS)
         ) {
             guild.reset()
@@ -76,22 +85,22 @@ class AutoSkipFeature internal constructor(
             input.reset()
             nextOptionClickAtMs = 0L
             nextExpeditionCheckAtMs = 0L
-            lastNarrationFrame = null
-            confirmNarrationUntil = 0L
-            nextNarrationTap = 0L
+            lastPromptFrame = null
+            confirmPromptUntil = 0L
+            nextPromptTap = 0L
             lastUncertainTalkFrame = null
         }
         lastFrameAt = start
         if (!talk) lastUncertainTalkFrame = null
         if (input.waiting(start)) return
         if (!talk && !guild.active) {
-            if (start >= nextOptionClickAtMs && start >= nextNarrationTap && content.frameIndex != lastNarrationFrame) {
-                lastNarrationFrame = content.frameIndex
-                advanceNarration(area, start, actions)
+            if (tick.fresh && start >= nextOptionClickAtMs && start >= nextPromptTap && content.frameIndex != lastPromptFrame) {
+                lastPromptFrame = content.frameIndex
+                advancePrompt(tick, area, start, actions, settings.quickSkipDialogueEnabled && !guildMenuSeen)
             }
             return
         }
-        confirmNarrationUntil = 0L
+        confirmPromptUntil = 0L
         if (talk) {
             events?.onTalkHistoryMatched()
             lastDialogueAtMs = start
@@ -121,8 +130,8 @@ class AutoSkipFeature internal constructor(
                     guildMenuSeen || top == null)
             ) {
                 nextScaleRetry = start + OPTION_CLICK_COOLDOWN_MS
-                if (daily == null) daily = otherScale(area, dailyTemplate)
-                if (expedition == null) expedition = otherScale(area, exploreTemplate)
+                if (daily == null) daily = otherScale(area, dailyTemplate, RETRY_SCALES)
+                if (expedition == null) expedition = otherScale(area, exploreTemplate, RETRY_SCALES)
             }
             if (daily != null || expedition != null || greeting || (guildMenuSeen && top != null)) {
                 val menu = KatheryneMenu.read(
@@ -178,7 +187,12 @@ class AutoSkipFeature internal constructor(
             if (guildMenuSeen && !guild.active) return
             if (settings.quickSkipDialogueEnabled) {
                 val (x, y) = screenBottomCenter(tick.screenWidth, tick.screenHeight)
-                actions.emit(ClickAction(x, y, canExecute = valid))
+                actions.emit(ClickAction(x, y, canExecute = valid, onDispatched = { accepted ->
+                    if (accepted && start >= nextQuickLog) {
+                        nextQuickLog = start + 3_000L
+                        events?.onAutoSkipLog("对话台词：点击继续 ($x, $y)")
+                    }
+                }))
             }
             return
         }
@@ -192,11 +206,16 @@ class AutoSkipFeature internal constructor(
         nextOptionClickAtMs = now() + OPTION_CLICK_COOLDOWN_MS
     }
 
-    // 旁白有明确的继续提示，独立于普通台词的快速连点。沿用电脑版的 1.2 秒间隔。
-    private fun advanceNarration(area: ImageRegion, start: Long, actions: ActionEmitter) {
-        val confirmed = start < confirmNarrationUntil
-        confirmNarrationUntil = 0L
-        val target = findNarrationContinue(area) ?: return
+    // 明确的继续提示沿用电脑版的 1.2 秒间隔。两类提示不能互相补证。
+    private fun advancePrompt(tick: FeatureTick, area: ImageRegion, start: Long, actions: ActionEmitter, quick: Boolean) {
+        val until = confirmPromptUntil
+        confirmPromptUntil = 0L
+        val narration = findNarrationContinue(area)
+        val spoken = narration == null
+        val target = narration ?: (if (quick) findDialogueContinue(area) else null) ?: return
+        tick.gameRecognized = true
+        val confirmed = start < until && spoken == previousSpokenLine
+        previousSpokenLine = spoken
         val currentSession = session
         fun validSession() = now() - start <= GuildInput.MAX_FRAME_AGE_MS && canClick() && canClaim(currentSession)
         if (!validSession()) return
@@ -204,7 +223,7 @@ class AutoSkipFeature internal constructor(
             GameWindow.GAME -> Unit
             GameWindow.UNKNOWN -> if (!confirmed) {
                 // 系统没有提供前台包名时，需要另一张新截图确认，缓存帧不能用来补证。
-                confirmNarrationUntil = start + GuildInput.MAX_FRAME_AGE_MS
+                confirmPromptUntil = start + GuildInput.MAX_FRAME_AGE_MS
                 return
             }
             else -> return
@@ -213,26 +232,13 @@ class AutoSkipFeature internal constructor(
             validSession() && gameWindow().let { it == GameWindow.GAME || (it == GameWindow.UNKNOWN && confirmed) }
         }
         val (x, y) = target.centerOnNativeCapture()
-        nextNarrationTap = start + NARRATION_INTERVAL_MS
+        nextPromptTap = start + NARRATION_INTERVAL_MS
         actions.emit(ClickAction(x, y, canExecute = valid, onDispatched = { accepted ->
-            if (accepted) events?.onAutoSkipLog("黑屏旁白：点击继续 ($x, $y)")
+            if (accepted) {
+                val kind = if (spoken) "对话菱形" else "黑屏旁白"
+                events?.onAutoSkipLog("$kind：点击继续 ($x, $y)")
+            }
         }))
-    }
-
-    // 仅改变模板尺寸，保留原搜索区域和最低匹配分数，不修改共享的识别资产。
-    private fun otherScale(area: ImageRegion, original: RecognitionObject): Region? {
-        val box = original.referenceBoundingBox ?: return null
-        val candidate = original.clone()
-        for (ratio in RETRY_SCALES) {
-            val w = (box.width * ratio).roundToInt()
-            val h = (box.height * ratio).roundToInt()
-            candidate.referenceBoundingBox = box.copy(
-                x = box.centerX - w / 2, y = box.centerY - h / 2, width = w, height = h,
-            )
-            val hit = area.find(candidate)
-            if (hit.isExist()) return hit
-        }
-        return null
     }
 
     companion object {

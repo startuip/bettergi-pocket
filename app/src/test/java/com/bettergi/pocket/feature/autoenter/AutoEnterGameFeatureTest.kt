@@ -367,7 +367,34 @@ class AutoEnterGameFeatureTest {
         assertEquals(2, clicks.size)
     }
 
-    private fun tick(index: Int, label: String = "点击进入", fresh: Boolean = true, duringOcr: () -> Unit = {}) {
+    @Test
+    fun `return behind repeated overlay events needs two frames from the same reader and never restarts login`() {
+        inGame = true
+        tick(1)
+        visible = false
+        time = 200
+        assertFalse(feature.isEnabled(settings))
+        assertEquals(EntryStatus.AWAY, statuses.last())
+        visible = true
+        overlay = true
+        time = 6_200
+        tick(2, generation = 2)
+        time += 200
+        change++
+        tick(3, generation = 3)
+        assertEquals(EntryStatus.WAITING, statuses.last())
+        time += 200
+        tick(4, fresh = false, generation = 3)
+        assertEquals(EntryStatus.WAITING, statuses.last())
+        time += 200
+        change++
+        tick(5, generation = 3)
+        assertEquals(EntryStatus.PLAYING, statuses.last())
+        assertEquals(1, logs.count { "已回到游戏" in it })
+        assertTrue(clicks.isEmpty())
+    }
+
+    private fun tick(index: Int, label: String = "点击进入", fresh: Boolean = true, generation: Long = 0, duringOcr: () -> Unit = {}) {
         val ocr = object : IOcrService {
             override fun recognize(mat: Mat): OcrResult {
                 assertEquals(640, mat.cols())
@@ -378,7 +405,7 @@ class AutoEnterGameFeatureTest {
         }
         val frame = Mat.zeros(1080, 2400, CvType.CV_8UC3)
         CaptureContent.fromBgr(frame, 2400, 1080, index, ocr).use {
-            feature.onTick(FeatureTick(2400, 1080, it, fresh), settings, object : ActionEmitter {
+            feature.onTick(FeatureTick(2400, 1080, it, fresh, generation), settings, object : ActionEmitter {
                 override fun emit(action: AutomationAction) { clicks.add(action as ClickAction) }
             })
         }

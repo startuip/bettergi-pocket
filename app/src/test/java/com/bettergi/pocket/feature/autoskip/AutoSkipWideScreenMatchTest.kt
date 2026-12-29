@@ -467,6 +467,69 @@ class AutoSkipWideScreenMatchTest {
     }
 
     @Test
+    fun `resuming inside scaled dialogue verifies consecutive fresh frames on the new surface`() {
+        val run = DialogueRun()
+        run.window = GameWindow.UNKNOWN
+        fun line(generation: Long) {
+            run.menu(daily = false, expedition = false, greeting = false, iconScale = 1.12).use {
+                run.tick(it, generation = generation)
+            }
+        }
+        line(1)
+        line(3)
+        assertTrue(run.clicks.isEmpty())
+        line(3)
+        run.assertTaps(listOf(640 to 570))
+        assertEquals(1, run.logs.count { "点击继续" in it })
+        assertEquals(0, run.ocrCalls)
+    }
+
+    @Test
+    fun `welcome line without a readable history glyph can advance in native coordinates after rotation`() {
+        val run = DialogueRun()
+        run.window = GameWindow.UNKNOWN
+        run.welcome(2640, 1216, generation = 1)
+        run.welcome(2640, 1216, generation = 3)
+        assertTrue(run.clicks.isEmpty())
+        run.welcome(2640, 1216, generation = 3)
+        run.assertTaps(listOf(1320 to 1144))
+        assertTrue(run.logs.single().contains("对话菱形"))
+        assertEquals(0, run.ocrCalls)
+        run.window = GameWindow.OTHER
+        assertTrue(!run.clicks.single().canExecute!!.invoke())
+    }
+
+    @Test
+    fun `continue marker requires complete dialogue and quick skip and never bypasses foreground checks`() {
+        for (missing in listOf("controls", "speaker", "subtitle", "diamond")) {
+            val run = DialogueRun()
+            run.welcome(missing = missing)
+            assertTrue(missing, run.clicks.isEmpty())
+        }
+        for (state in listOf(GameWindow.DISCONNECTED, GameWindow.OTHER)) {
+            val run = DialogueRun()
+            run.window = state
+            repeat(2) { run.welcome() }
+            assertTrue(run.clicks.isEmpty())
+        }
+        val run = DialogueRun()
+        run.settings = run.settings.copy(quickSkipDialogueEnabled = false)
+        run.welcome()
+        assertTrue(run.clicks.isEmpty())
+    }
+
+    @Test
+    fun `narration and dialogue prompts cannot verify each other under an overlay`() {
+        val run = DialogueRun()
+        run.window = GameWindow.UNKNOWN
+        run.narrate()
+        run.welcome()
+        assertTrue(run.clicks.isEmpty())
+        run.welcome()
+        run.assertTaps(listOf(640 to 555))
+    }
+
+    @Test
     fun `unknown package needs two distinct matching menu frames`() {
         val run = DialogueRun()
         run.window = GameWindow.UNKNOWN
@@ -685,10 +748,34 @@ class AutoSkipWideScreenMatchTest {
             gameWindow = { window },
         )
 
-        fun tick(content: CaptureContent, elapsed: Long = 100L) {
+        fun tick(content: CaptureContent, elapsed: Long = 100L, generation: Long = 0L) {
             time += elapsed
-            val tick = FeatureTick(content.scale.captureWidth, content.scale.captureHeight, content)
+            val tick = FeatureTick(content.scale.captureWidth, content.scale.captureHeight, content, generation = generation)
             feature.onTick(tick, settings, this)
+        }
+
+        // 按手机截图布局构造无历史图案的欢迎语，验证独立的台词继续标记。
+        fun welcome(w: Int = 1280, h: Int = 590, generation: Long = 0, missing: String = "") {
+            val frame = Mat(590, 1280, CvType.CV_8UC3, Scalar(87.0, 65.0, 52.0))
+            val gold = Scalar(17.0, 191.0, 252.0)
+            val white = Scalar.all(238.0)
+            if (missing != "controls") for (x in listOf(238.0, 289.0, 340.0)) {
+                Imgproc.circle(frame, Point(x, 33.0), 13, white, -1)
+            }
+            if (missing != "speaker") {
+                Imgproc.putText(frame, "NPC", Point(609.0, 447.0), Imgproc.FONT_HERSHEY_SIMPLEX, 1.0, gold, 2)
+            }
+            if (missing != "subtitle") {
+                Imgproc.putText(frame, "WELCOME", Point(564.0, 498.0), Imgproc.FONT_HERSHEY_SIMPLEX, 1.0, white, 2)
+                Imgproc.putText(frame, "ADVENTURER", Point(542.0, 524.0), Imgproc.FONT_HERSHEY_SIMPLEX, 1.0, white, 2)
+            }
+            if (missing != "diamond") {
+                val corners = listOf(Point(631.0, 555.0), Point(640.0, 547.0), Point(649.0, 555.0),
+                    Point(640.0, 563.0), Point(631.0, 555.0))
+                corners.zipWithNext { a, b -> Imgproc.line(frame, a, b, gold, 2) }
+            }
+            Imgproc.resize(frame, frame, org.opencv.core.Size(w.toDouble(), h.toDouble()))
+            CaptureContent.fromBgr(frame, w, h, ++sequence, this).use { tick(it, generation = generation) }
         }
 
         fun narrate(frame: Int = ++sequence, hint: Int = 255, marker: Boolean = true, elapsed: Long = 100) {
