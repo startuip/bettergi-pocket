@@ -63,6 +63,13 @@
       "reference": { "size": [3040, 1904], "bbox": "rect(1010, 840, 150, 159)" },
       "search": { "anchor": "Center", "box": "rect(490, 560, 2060, 830)" }
     },
+    "ExpeditionHeader": {
+      "type": "TemplateMatch",
+      "template": "icon_explore.png",
+      "threshold": 0.77,
+      "reference": { "size": [3040, 1904], "bbox": "rect(108, 48, 87, 97)" },
+      "search": { "anchor": "TopLeft", "box": "rect(0, 0, 620, 220)" }
+    },
     "ExpeditionClose": {
       "type": "TemplateMatch",
       "template": "map_close.png",

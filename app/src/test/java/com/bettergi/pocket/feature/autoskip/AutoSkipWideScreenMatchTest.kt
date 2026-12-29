@@ -36,6 +36,7 @@ import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.awt.image.DataBufferByte
 import java.io.File
+import kotlin.math.roundToInt
 
 class AutoSkipWideScreenMatchTest {
     @Test
@@ -211,10 +212,117 @@ class AutoSkipWideScreenMatchTest {
         run.page(Triple(150, 530, "全部领取"))
         run.page(Triple(150, 530, "全部领取"))
         run.page(Triple(490, 470, "确定"), Triple(800, 470, "再次派遣"))
-        run.page(icon = "map_close.png")
+        run.expeditionPage()
         run.page(Triple(800, 470, "再次派遣"))
         run.assertTaps(listOf(801 to 87, 790 to 420, 640 to 500, 801 to 188,
-            150 to 530, 800 to 470, 1220 to 33))
+            150 to 530, 800 to 470, 1179 to 33))
+    }
+
+    private fun afterRedispatch(): DialogueRun = DialogueRun().apply {
+        menu(dailyColor = GRAY).use { tick(it) }
+        page(Triple(150, 530, "全部领取"))
+        page(Triple(800, 470, "再次派遣"))
+        assertTaps(listOf(801 to 188, 150 to 530, 800 to 470))
+    }
+
+    @Test
+    fun `returning to a wide phone dispatch page closes the real X and never recalls`() {
+        for ((w, h) in listOf(1280 to 590, 2640 to 1216, 2400 to 1080)) {
+            val run = afterRedispatch()
+            run.expeditionPage(w, h)
+            val close = run.clicks.last()
+            assertEquals(4, run.clicks.size)
+            assertEquals(w * 1179 / 1280.0, close.x.toDouble(), 3.0)
+            assertEquals(h * 33 / 590.0, close.y.toDouble(), 3.0)
+            assertTrue(run.logs.last().contains("退出探索派遣"))
+        }
+    }
+
+    @Test
+    fun `delayed return and missing header icon use expedition text with a newly located X`() {
+        val run = afterRedispatch()
+        run.expeditionPage(elapsed = 3000, close = false)
+        run.expeditionPage(elapsed = 1600, header = false, text = true, x = 1160)
+        run.assertTaps(listOf(801 to 188, 150 to 530, 800 to 470, 1160 to 33))
+    }
+
+    @Test
+    fun `only a persistent matching expedition page permits one close retry`() {
+        val run = afterRedispatch()
+        run.expeditionPage()
+        run.expeditionPage(elapsed = 400)
+        run.expeditionPage(elapsed = 900, fresh = false)
+        assertEquals(4, run.clicks.size)
+        run.expeditionPage(elapsed = 300)
+        assertEquals(5, run.clicks.size)
+        repeat(4) { run.expeditionPage() }
+        assertEquals(5, run.clicks.size)
+        assertEquals(run.points[3], run.points[4])
+        assertTrue(run.logs.any { "重试退出探索派遣" in it })
+    }
+
+    @Test
+    fun `a generic map close or a manually opened expedition page is never tapped`() {
+        val run = afterRedispatch()
+        run.page(icon = "map_close.png")
+        run.expeditionPage(header = false)
+        run.expeditionPage(close = false, text = true)
+        assertEquals(3, run.clicks.size)
+        val manual = DialogueRun()
+        manual.expeditionPage()
+        assertTrue(manual.clicks.isEmpty())
+    }
+
+    @Test
+    fun `world or changed capture ends pending close and later pages stay manual`() {
+        for (changed in listOf(true, false)) {
+            val run = afterRedispatch()
+            run.mainUi = !changed
+            val generation = if (changed) 1L else 0L
+            run.expeditionPage(generation = generation)
+            run.mainUi = false
+            run.expeditionPage(generation = generation)
+            assertEquals(3, run.clicks.size)
+        }
+    }
+
+    @Test
+    fun `both status and recall can identify the page but only the upper right X can be tapped`() {
+        val run = afterRedispatch()
+        run.expeditionPage(header = false, statusOnly = true, close = false)
+        assertEquals(3, run.points.size)
+        run.expeditionPage(header = false, statusOnly = true)
+        run.assertTaps(listOf(801 to 188, 150 to 530, 800 to 470, 1179 to 33))
+    }
+
+    @Test
+    fun `loss of the foreground or accessibility cancels the close even after returning`() {
+        for (state in listOf(GameWindow.OTHER, GameWindow.DISCONNECTED)) {
+            val run = afterRedispatch()
+            run.window = state
+            run.expeditionPage()
+            run.window = GameWindow.GAME
+            run.expeditionPage()
+            assertEquals(3, run.points.size)
+        }
+    }
+
+    @Test
+    fun `dimmed controls under a popup must brighten before close`() {
+        val run = afterRedispatch()
+        run.expeditionPage(dimmed = true)
+        assertEquals(3, run.points.size)
+        run.expeditionPage()
+        run.assertTaps(listOf(801 to 188, 150 to 530, 800 to 470, 1179 to 33))
+    }
+
+    @Test
+    fun `missing close times out visibly and late frames cannot trigger a tap`() {
+        val run = afterRedispatch()
+        repeat(10) { run.expeditionPage(close = false) }
+        run.expeditionPage()
+        assertEquals(3, run.clicks.size)
+        assertEquals(1, run.logs.count { "手动关闭" in it })
     }
 
     @Test
@@ -241,6 +349,8 @@ class AutoSkipWideScreenMatchTest {
         run.page(Triple(160, 510, "一鍵領取"))
         run.page(Triple(450, 470, "確定"), Triple(790, 470, "再次派遣"))
         assertEquals(listOf(801 to 188, 160 to 510, 450 to 470), run.points)
+        run.expeditionPage()
+        run.assertTaps(listOf(801 to 188, 160 to 510, 450 to 470, 1179 to 33))
     }
 
     @Test
@@ -748,9 +858,9 @@ class AutoSkipWideScreenMatchTest {
             gameWindow = { window },
         )
 
-        fun tick(content: CaptureContent, elapsed: Long = 100L, generation: Long = 0L) {
+        fun tick(content: CaptureContent, elapsed: Long = 100L, generation: Long = 0L, fresh: Boolean = true) {
             time += elapsed
-            val tick = FeatureTick(content.scale.captureWidth, content.scale.captureHeight, content, generation = generation)
+            val tick = FeatureTick(content.scale.captureWidth, content.scale.captureHeight, content, fresh, generation)
             feature.onTick(tick, settings, this)
         }
 
@@ -792,11 +902,14 @@ class AutoSkipWideScreenMatchTest {
             ocrCalls++
             time += ocrDelay
             pageText?.let { lines ->
+                if (lines.isEmpty()) return OcrResult(emptyList())
                 val (left, top) = when (mat.cols()) {
                     870 -> 204 to 53 // 每日委托提示
                     537 -> 665 to 153 // 主界面交互
                     1280 -> 0 to 383 // 全部领取
                     972 -> 153 to 53 // 再次派遣
+                    1241 -> 0 to 0 // 探索派遣标题
+                    435 -> 844 to 407 // 探险中、召回
                     else -> error("unexpected crop: ${mat.size()}")
                 }
                 return OcrResult(lines.map { (x, y, text) ->
@@ -831,6 +944,41 @@ class AutoSkipWideScreenMatchTest {
             }
             pageText = lines.toList()
             CaptureContent.fromBgr(frame, 1280, 590, ocrService = this).use { tick(it, 1200) }
+            pageText = null
+        }
+
+        // 关闭按钮来自项目的独立手机裁图。按截图布局放置右下召回，验证不向它派发手势。
+        fun expeditionPage(
+            w: Int = 1280, h: Int = 590, elapsed: Long = 1200, header: Boolean = true,
+            close: Boolean = true, text: Boolean = false, x: Int = 1179, fresh: Boolean = true,
+            generation: Long = 0L, iconSize: Int = 55, statusOnly: Boolean = false, dimmed: Boolean = false,
+        ) {
+            val frame = Mat(h, w, CvType.CV_8UC3, Scalar.all(43.0))
+            val sx = w / 1280.0
+            val sy = h / 590.0
+            fun place(file: File, left: Int, top: Int, width: Int, height: Int) {
+                val src = decodeAsset(file)
+                val dst = frame.submat(Rect((left * sx).roundToInt(), (top * sy).roundToInt(),
+                    (width * sy).roundToInt(), (height * sy).roundToInt()))
+                try { Imgproc.resize(src, dst, dst.size(), 0.0, 0.0, Imgproc.INTER_AREA) }
+                finally { dst.release(); src.release() }
+            }
+            if (header) place(File(autoSkipDir(), "icon_explore.png"), 87, 17, 29, 32)
+            if (close) {
+                val crop = File(autoSkipDir(), "../../../../test/resources/recognition/cutout/map-close.png")
+                place(crop, x - (0.54 * iconSize).roundToInt(), 33 - iconSize / 2, iconSize, iconSize)
+            }
+            Imgproc.rectangle(frame, Point(909 * sx, 442 * sy), Point(1200 * sx, 489 * sy), Scalar(74.0, 160.0, 227.0), -1)
+            Imgproc.rectangle(frame, Point(1006 * sx, 528 * sy), Point(1200 * sx, 568 * sy), Scalar.all(229.0), -1)
+            if (dimmed) frame.convertTo(frame, -1, 0.52)
+            pageText = buildList {
+                if (text) add(Triple(179, 33, "探索派遣"))
+                if (text || statusOnly) {
+                    add(Triple(977, 467, "探險中"))
+                    add(Triple(1109, 545, "召回"))
+                }
+            }
+            CaptureContent.fromBgr(frame, w, h, ++sequence, this).use { tick(it, elapsed, generation, fresh) }
             pageText = null
         }
 

@@ -1,9 +1,12 @@
 package com.bettergi.pocket.feature.autoskip
 
+import com.bettergi.pocket.recognition.IntRect
 import com.bettergi.pocket.recognition.RecognitionObject
 import com.bettergi.pocket.recognition.area.ImageRegion
 import com.bettergi.pocket.recognition.area.Region
 import com.bettergi.pocket.settings.TriggerSettings
+import org.opencv.core.Core
+import kotlin.math.abs
 
 internal typealias GuildTap = (Region, String, () -> Unit) -> Unit
 
@@ -21,6 +24,10 @@ internal class GuildRewards(
     private var dailyConfirmed = false
     private var expeditionPending = false
 
+    private var lastClose: IntRect? = null
+    private var closeAttempts = 0
+
+    val closing get() = step == Step.CLOSE
     val active get() = step != Step.MENU && step != Step.DONE
     val needsDaily get() = step == Step.MENU
     val done get() = step == Step.DONE
@@ -29,6 +36,8 @@ internal class GuildRewards(
         step = Step.MENU
         dailyConfirmed = false
         expeditionPending = false
+        lastClose = null
+        closeAttempts = 0
         nextScan = 0
     }
 
@@ -37,7 +46,7 @@ internal class GuildRewards(
         nextScan = now + delay
         deadline = now + when (to) {
             Step.DAILY -> 20_000L
-            Step.CLOSE -> 4_000L
+            Step.CLOSE -> 10_000L
             else -> 12_000L
         }
     }
@@ -70,7 +79,7 @@ internal class GuildRewards(
     fun process(area: ImageRegion, talk: Boolean, settings: TriggerSettings, now: Long, tap: GuildTap): Boolean {
         if (!active) return false
         if (now >= deadline) {
-            if (step != Step.CLOSE) log("本轮领奖等待超时，已停止自动操作")
+            log(if (closing) "未确认探索派遣已退出，请手动关闭" else "本轮领奖等待超时，已停止自动操作")
             step = Step.DONE
             return true
         }
@@ -120,13 +129,61 @@ internal class GuildRewards(
                 if (talk || mainUi(area)) {
                     step = Step.DONE
                 } else {
-                    val close = area.find(template("ExpeditionClose", area))
-                    if (close.isExist()) tap(close, "退出探索派遣") { step = Step.DONE }
+                    closeExpedition(area, now, tap)
                 }
             }
             else -> return false
         }
         return true
+    }
+
+    // 关闭叉号与大地图等页面共用。必须同时确认派遣页，召回文字仅作旁证，绝不作为点击目标。
+    private fun closeExpedition(area: ImageRegion, now: Long, tap: GuildTap) {
+        val cross = findAtScales("ExpeditionClose", area)
+        if (cross == null || !isExpeditionPage(area)) {
+            // 已提交关闭后，原页面消失即停止，不能追着下一页的叉号点。
+            if (closeAttempts > 0) step = Step.DONE
+            return
+        }
+        // 奖励弹窗下层仍可能看见派遣标识和变暗的叉号。
+        val patch = area.cacheGreyMatSafe.submat(cross.top, cross.bottom, cross.left, cross.right)
+        val bright = try { Core.minMaxLoc(patch).maxVal >= 180 } finally { patch.release() }
+        if (!bright || area.exists(template("Redispatch", area))) return
+
+        val previous = lastClose
+        if (previous != null && (abs(previous.centerX - cross.toRect().centerX) > cross.width / 3 ||
+                abs(previous.centerY - cross.toRect().centerY) > cross.height / 3)
+        ) {
+            step = Step.DONE
+            return
+        }
+        if (closeAttempts >= 2) {
+            log("探索派遣仍未退出，请手动关闭")
+            step = Step.DONE
+            return
+        }
+        val target = cross.toRect()
+        tap(cross, if (previous == null) "退出探索派遣" else "重试退出探索派遣") {
+            lastClose = target
+            closeAttempts++
+            nextScan = now + 1_200L
+        }
+    }
+
+    private fun findAtScales(name: String, area: ImageRegion): Region? {
+        val original = template(name, area)
+        return area.find(original).takeIf { it.isExist() } ?: otherScale(area, original, EXIT_SCALES)
+    }
+
+    private fun isExpeditionPage(area: ImageRegion): Boolean {
+        if (findAtScales("ExpeditionHeader", area) != null) return true
+        if (area.guildText(0, 0, 97, 13).any { "探索派遣" in it.text }) return true
+        val panel = area.guildText(66, 69, 100, 99)
+        return panel.any { "探险中" in it.text } && panel.any { it.text == "召回" }
+    }
+
+    private companion object {
+        val EXIT_SCALES = doubleArrayOf(1.10, 0.92, 1.20, 1.05, 0.85, 1.15)
     }
 
     private fun dailyPopup(area: ImageRegion, now: Long, tap: GuildTap): Boolean {

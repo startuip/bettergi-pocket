@@ -49,6 +49,7 @@ class AutoSkipFeature internal constructor(
     private var nextScaleRetry = 0L
     private var missedOptions = 0
     private var lastPromptFrame: Int? = null
+    private var lastCloseFrame: Int? = null
     private var confirmPromptUntil = 0L
     private var previousSpokenLine = false
     private var nextPromptTap = 0L
@@ -74,7 +75,10 @@ class AutoSkipFeature internal constructor(
         // 命中后下一张新帧仍需按相同尺度复核。只对连续未匹配的画面降频。
         if (talk) nextHistoryRetry = 0L else if (start >= nextHistoryRetry) nextHistoryRetry = start + 350L
         if (talk && tick.fresh) tick.gameRecognized = true
-        if (newCapture || start - lastFrameAt > DIALOGUE_GAP_MS ||
+        // 再次派遣的过场可能超过普通对话的 2 秒间隔。先接收本会话的手势回执，
+        // 仅让有独立超时和页面校验的退出步骤跨过这段空白。
+        val waiting = !newCapture && input.waiting(start)
+        if (newCapture || (!guild.closing && start - lastFrameAt > DIALOGUE_GAP_MS) ||
             (talk && !guild.active && start - lastDialogueAtMs > DIALOGUE_GAP_MS)
         ) {
             guild.reset()
@@ -92,7 +96,19 @@ class AutoSkipFeature internal constructor(
         }
         lastFrameAt = start
         if (!talk) lastUncertainTalkFrame = null
-        if (input.waiting(start)) return
+        if (waiting) return
+        if (guild.closing) {
+            val window = gameWindow()
+            if (window == GameWindow.OTHER || window == GameWindow.DISCONNECTED) {
+                input.reset()
+                guild.reset()
+                return
+            }
+            if (!tick.fresh || lastCloseFrame == content.frameIndex) return
+            lastCloseFrame = content.frameIndex
+        } else {
+            lastCloseFrame = null
+        }
         if (!talk && !guild.active) {
             if (tick.fresh && start >= nextOptionClickAtMs && start >= nextPromptTap && content.frameIndex != lastPromptFrame) {
                 lastPromptFrame = content.frameIndex
