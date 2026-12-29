@@ -17,9 +17,10 @@ class RuntimeLogTest {
     private val direct = Executor { it.run() }
     private val log = RuntimeLog({ dir }, direct)
 
-    private fun export(source: RuntimeLog = log): String {
+    private fun export(source: RuntimeLog = log, tasks: ArrayDeque<Runnable>? = null): String {
         val bytes = ByteArrayOutputStream()
         source.export({ bytes }) { it.getOrThrow() }
+        if (tasks != null) while (tasks.isNotEmpty()) tasks.removeFirst().run()
         return bytes.toString("UTF-8")
     }
 
@@ -33,19 +34,82 @@ class RuntimeLogTest {
         assertFalse(dir.exists())
     }
 
-    @Test fun recordingSurvivesReopenWithoutBackfillingDisabledPeriods() {
+    @Test fun togglingWithinOneRunKeepsEarlierRecordsWithoutBackfillingDisabledPeriods() {
         log.record("关闭时")
         log.start("首次开启") { throw it }
         log.record("探索派遣 (387, 1128)", "WARN")
         log.stop()
         log.record("关闭后")
-        val reopened = RuntimeLog({ dir }, direct)
-        reopened.hasLogs { assertTrue(it.getOrThrow()) }
-        reopened.start("重启") { throw it }
-        val result = export(reopened)
+        log.hasLogs { assertTrue(it.getOrThrow()) }
+        log.start("再次开启") { throw it }
+        val result = export()
         assertFalse(result.contains("关闭"))
         assertTrue(result.contains("[WARN] 探索派遣 (387, 1128)"))
-        assertTrue(result.matches(Regex("""(?s)\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}] \[INFO] 首次开启.*重启\n""")))
+        assertTrue(result.matches(Regex("""(?s)\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}] \[INFO] 首次开启.*再次开启\n""")))
+    }
+
+    @Test fun coldStartWithLoggingOffClearsAllSegmentsAndPreservesExports() {
+        val small = RuntimeLog({ dir }, direct, fileLimit = 80)
+        small.start("上次启动") { throw it }
+        repeat(5) { small.record("上次的第 $it 条事件") }
+        assertEquals(3, dir.listFiles()!!.size)
+        val saved = File(dir, "BetterGI-Pocket-export.txt")
+        small.export({ saved.outputStream() }) { it.getOrThrow() }
+        val original = saved.readText()
+        assertTrue(original.contains("上次的第 4 条事件"))
+        small.stop()
+
+        val reopened = RuntimeLog({ dir }, direct)
+        reopened.beginRun { throw it }
+        assertFalse(reopened.recording)
+        assertEquals(listOf(saved), dir.listFiles()!!.toList())
+        reopened.hasLogs { assertFalse(it.getOrThrow()) }
+        reopened.export({ error("无本次日志时不能打开导出文件") }) { assertTrue(it.exceptionOrNull() is IOException) }
+        reopened.start("本次启动") { throw it }
+        val entries = export(reopened).lines().filter { it.isNotBlank() }.map { it.substringAfter("[INFO] ") }
+        assertEquals(listOf("本次启动"), entries)
+        assertEquals(original, saved.readText())
+    }
+
+    @Test fun sameProcessRestartOrdersCleanupBetweenOldExportAndNewWrites() {
+        val tasks = ArrayDeque<Runnable>()
+        val queued = RuntimeLog({ dir }, { tasks.add(it) })
+        queued.beginRun { throw it }
+        queued.start("旧助手") { throw it }
+        repeat(255) { queued.record("旧消息 $it") }
+        queued.stop()
+        val old = ByteArrayOutputStream()
+        queued.export({ old }) { it.getOrThrow() }
+        queued.beginRun { throw it }
+        queued.start("新助手") { throw it }
+        queued.record("新内容")
+        assertFalse(dir.exists())
+        val current = export(queued, tasks)
+        assertTrue(old.toString("UTF-8").contains("旧消息 254"))
+        assertFalse(old.toString("UTF-8").contains("新助手"))
+        assertFalse(current.contains("旧"))
+        assertTrue(current.contains("新助手"))
+        assertTrue(current.contains("新内容"))
+    }
+
+    @Test fun failedCleanupBlocksOldExportsAndAllowsRetry() {
+        assertTrue(dir.mkdirs())
+        val blocked = File(dir, "runtime-1.log")
+        assertTrue(blocked.mkdir())
+        File(dir, "runtime-2.log").writeText("旧内容")
+        val failures = mutableListOf<Exception>()
+        log.beginRun { failures.add(it) }
+        assertEquals(1, failures.size)
+        log.hasLogs { assertTrue(it.isFailure) }
+        log.export({ error("不应导出旧日志") }) { assertTrue(it.exceptionOrNull() is IOException) }
+        log.start("写入失败") { failures.add(it) }
+        assertFalse(log.recording)
+        assertEquals(2, failures.size)
+        assertTrue(blocked.delete())
+        log.start("已恢复") { throw it }
+        val current = export()
+        assertTrue(current.contains("已恢复"))
+        assertFalse(current.contains("旧内容"))
     }
 
     @Test fun fileRotationUsesUtf8BytesAndExportsOldestFirst() {
@@ -72,8 +136,9 @@ class RuntimeLogTest {
         while (tasks.isNotEmpty()) tasks.removeFirst().run()
         assertTrue(snapshot.toString("UTF-8").contains("第一条"))
         assertFalse(snapshot.toString("UTF-8").contains("再次开启"))
-        assertTrue(export().contains("再次开启"))
-        assertFalse(export().contains("关闭中"))
+        val current = export(queued, tasks)
+        assertTrue(current.contains("再次开启"))
+        assertFalse(current.contains("关闭中"))
     }
 
     @Test fun storageFailureDisablesRecordingAndAllowsRetry() {
@@ -107,8 +172,9 @@ class RuntimeLogTest {
         while (tasks.isNotEmpty()) tasks.removeFirst().run()
         queued.record("恢复")
         tasks.removeFirst().run()
-        assertTrue(export().contains("跳过 245 条日志"))
-        assertTrue(export().contains("[INFO] 恢复"))
+        val current = export(queued, tasks)
+        assertTrue(current.contains("跳过 245 条日志"))
+        assertTrue(current.contains("[INFO] 恢复"))
     }
 
     @Test fun concurrentProducersExportEveryAcceptedEntryOnce() {

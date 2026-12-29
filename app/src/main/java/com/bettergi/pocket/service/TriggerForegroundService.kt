@@ -88,6 +88,8 @@ class TriggerForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // 退出悬浮球后进程可能仍在。新服务要先清理旧日志，再按保存的开关启动记录。
+        runtimeLog.beginRun { Log.w(TAG, "清理上次运行日志失败", it) }
         settingsRepository = TriggerSettingsRepository(applicationContext)
         captureController = ScreenCaptureController(applicationContext, onRecoveryWarning = {
             overlayController.log(it, OverlayWindowController.LogLevel.Warning)

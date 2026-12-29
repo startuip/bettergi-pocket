@@ -238,7 +238,7 @@ class OverlayWindowController(
                 if (checked == runtimeLog.recording) return@setOnCheckedChangeListener
                 prefs.edit().putBoolean(KEY_LOCAL_LOG, checked).apply()
                 if (checked) startLocalLog() else runtimeLog.stop()
-                val hint = if (checked) "日志仅保存在本机，可随时导出" else "已停止保存，已有日志仍可导出"
+                val hint = if (checked) "只保存本次运行日志，请在退出助手前导出" else "已停止保存，已有日志仍可导出，重启助手后清空"
                 Toast.makeText(context, hint, Toast.LENGTH_SHORT).show()
             }
         }

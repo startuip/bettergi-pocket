@@ -25,11 +25,39 @@ internal class RuntimeLog(
     }
     private val timestamp by lazy { SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT) }
     private var session: Session? = null
+    private var runId = 0L
+    private var filesReady = false // 仅写入线程访问
     private var pending = 0
     private var dropped = 0
 
     val recording: Boolean
         @Synchronized get() = session != null
+
+    /** 每次助手服务创建时调用一次。与旧写入及导出排在同一队列，开关日志不重置。 */
+    @Synchronized
+    fun beginRun(onFailure: (Exception) -> Unit) {
+        session = null
+        runId++
+        pending = 0
+        dropped = 0
+        worker.execute {
+            filesReady = false
+            try {
+                prepareFiles()
+            } catch (e: Exception) {
+                onFailure(e)
+            }
+        }
+    }
+
+    // 清理失败时保持未就绪，读写都必须先重试，避免把旧内容混进新日志。
+    private fun prepareFiles() {
+        if (filesReady) return
+        for (file in files) {
+            if (file.exists() && (!file.isFile || !file.delete())) throw IOException("无法清理上次运行日志")
+        }
+        filesReady = true
+    }
 
     @Synchronized
     fun start(header: String, onFailure: (Exception) -> Unit) {
@@ -60,11 +88,13 @@ internal class RuntimeLog(
         val missed = dropped
         dropped = 0
         val time = System.currentTimeMillis()
+        val run = runId
         val text = if (message.length > 8192) message.take(8192) + "…" else message
         pending++
         worker.execute {
             try {
                 if (!active.failed) {
+                    prepareFiles()
                     val prefix = "[${timestamp.format(Date(time))}]"
                     if (missed > 0) append("$prefix [WARN] 写入繁忙，跳过 $missed 条日志")
                     append("$prefix [$level] $text")
@@ -78,7 +108,7 @@ internal class RuntimeLog(
                 }
                 if (notify) active.onFailure(e)
             } finally {
-                synchronized(this) { pending-- }
+                synchronized(this) { if (run == runId) pending-- }
             }
         }
     }
@@ -99,14 +129,19 @@ internal class RuntimeLog(
         current.appendBytes(bytes)
     }
 
+    private fun availableFiles(): List<File> {
+        prepareFiles()
+        return files.asReversed().filter { it.length() > 0L }
+    }
+
     fun hasLogs(done: (Result<Boolean>) -> Unit) {
-        worker.execute { done(runCatching { files.any { it.length() > 0L } }) }
+        worker.execute { done(runCatching { availableFiles().isNotEmpty() }) }
     }
 
     fun export(openOutput: () -> OutputStream, done: (Result<Unit>) -> Unit) {
         worker.execute {
             done(runCatching {
-                val available = files.asReversed().filter { it.length() > 0L }
+                val available = availableFiles()
                 if (available.isEmpty()) throw IOException("没有本地日志")
                 openOutput().buffered().use { output ->
                     available.forEach { file -> file.inputStream().use { it.copyTo(output) } }
