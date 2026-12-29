@@ -14,6 +14,7 @@ import android.util.Log
 import android.widget.Toast
 import com.bettergi.pocket.BuildConfig
 import com.bettergi.pocket.MainActivity
+import com.bettergi.pocket.PocketApplication
 import com.bettergi.pocket.R
 import com.bettergi.pocket.capture.CapturePermissionActivity
 import com.bettergi.pocket.capture.ScreenCaptureController
@@ -45,6 +46,7 @@ import com.bettergi.pocket.settings.TriggerSettingsRepository
 import com.bettergi.pocket.trigger.TriggerEngine
 
 class TriggerForegroundService : Service() {
+    private val runtimeLog by lazy { (application as PocketApplication).runtimeLog }
     private lateinit var settingsRepository: TriggerSettingsRepository
     private lateinit var captureController: ScreenCaptureController
     private lateinit var overlayController: OverlayWindowController
@@ -69,6 +71,7 @@ class TriggerForegroundService : Service() {
     private var shutDown = false
 
     private val settingsListener: (TriggerSettings) -> Unit = { settings ->
+        if (runtimeLog.recording) runtimeLog.record("功能设置 $settings")
         if (settings.screenShareEnabled) {
             if (!captureController.isRunning()) {
                 requestCapturePermission()
@@ -83,6 +86,7 @@ class TriggerForegroundService : Service() {
         super.onCreate()
         settingsRepository = TriggerSettingsRepository(applicationContext)
         captureController = ScreenCaptureController(applicationContext) {
+            runtimeLog.record("屏幕共享被系统中断", "WARN")
             if (settingsRepository.get().screenShareEnabled) {
                 settingsRepository.setScreenShareEnabled(false)
                 Toast.makeText(
@@ -113,10 +117,12 @@ class TriggerForegroundService : Service() {
         )
         recognitionAssets = RecognitionAssets(applicationContext.assets)
         engine = TriggerEngine(
+            onError = runtimeLog::error,
             settingsRepository = settingsRepository,
             captureController = captureController,
             features = listOf(
                 AutoEnterGameFeature(
+                    onError = runtimeLog::error,
                     executor = entryOcr,
                     inGame = { content ->
                         val paimon = recognitionAssets.get("Common", "MainPaimon", content.captureRectArea)
@@ -148,7 +154,7 @@ class TriggerForegroundService : Service() {
                     gameWindow = { InputAccessibilityService.gameWindow() },
                 ),
             ),
-            actionController = AccessibilityAutomationController(overlayController),
+            actionController = AccessibilityAutomationController(overlayController) { runtimeLog.record(it, "WARN") },
         )
         if (BuildConfig.PATHING_ENABLED) initializePathing()
         settingsRepository.addListener(settingsListener)
@@ -283,6 +289,9 @@ class TriggerForegroundService : Service() {
                 if (resultData != null) {
                     startInForeground(sharing = true)
                     captureController.start(resultCode, resultData)
+                    val size = captureController.capturedSize()
+                    if (size == null) runtimeLog.record("屏幕共享启动失败", "WARN")
+                    else runtimeLog.record("开始共享画面 ${size.first}x${size.second}")
                     if (!enabled) {
                         // 调试入口可能绕过开关；开始捕获后补写开关，监听器此时只会启动引擎。
                         settingsRepository.setScreenShareEnabled(true)
@@ -295,6 +304,7 @@ class TriggerForegroundService : Service() {
                 }
             }
             ACTION_CAPTURE_DENIED -> {
+                runtimeLog.record("未获得屏幕共享授权", "WARN")
                 Log.d(TAG, "capture denied")
                 requestingCapturePermission = false
                 settingsRepository.setScreenShareEnabled(false)
@@ -323,6 +333,8 @@ class TriggerForegroundService : Service() {
         engine.release()
         entryOcr.shutdown()
         captureController.stop()
+        runtimeLog.record("助手服务已停止")
+        runtimeLog.stop()
         overlayController.hide()
         stopForeground(STOP_FOREGROUND_REMOVE)
     }

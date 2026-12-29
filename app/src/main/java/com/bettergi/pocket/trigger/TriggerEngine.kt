@@ -17,6 +17,7 @@ class TriggerEngine(
     private val captureController: ScreenCaptureController,
     private val features: List<TriggerFeature>,
     private val actionController: AutomationController,
+    private val onError: (String, Exception) -> Unit,
 ) {
     private val thread = HandlerThread("TriggerEngine").apply { start() }
     private val handler = Handler(thread.looper)
@@ -101,6 +102,7 @@ class TriggerEngine(
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "recognize frame failed", e)
+                onError("画面识别失败", e)
             }
 
             // 识别时间计入轮询周期；慢帧不追赶积压任务。

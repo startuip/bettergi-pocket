@@ -1,5 +1,6 @@
 package com.bettergi.pocket.capture
 
+import com.bettergi.pocket.PocketApplication
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
@@ -33,6 +34,7 @@ class ScreenCaptureController(
     private val onStoppedExternally: () -> Unit = {},
 ) {
     private val lock = Any()
+    private val runtimeLog = (context.applicationContext as PocketApplication).runtimeLog
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var contentVisible = false
@@ -84,6 +86,7 @@ class ScreenCaptureController(
                     synchronized(lock) {
                         if (mediaProjection === projection && contentVisible != isVisible) {
                             contentVisible = isVisible
+                            runtimeLog.record(if (isVisible) "共享画面恢复可见" else "共享画面不可见")
                             hasCachedFrame = false
                             discardLatestImages()
                         }
@@ -274,6 +277,7 @@ class ScreenCaptureController(
         calibrationElapsedMs = 0L
         hasCachedFrame = false
         Log.i(TAG, "captured content resized to ${width}x$height")
+        runtimeLog.record("共享画面尺寸变更 ${width}x$height")
         val newReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, IMAGE_READER_MAX_IMAGES)
         display.setSurface(newReader.surface)
         display.resize(width, height, densityDpi)
@@ -297,6 +301,7 @@ class ScreenCaptureController(
         if (now - lastRecoverElapsedMs < RECOVER_COOLDOWN_MS) return
         lastRecoverElapsedMs = now
         Log.w(TAG, "screen capture produced no frames for ${now - stalledSince}ms, recreating ImageReader")
+        runtimeLog.record("共享画面已 ${now - stalledSince}ms 无新帧，尝试恢复", "WARN")
         val current = imageReader ?: return
         val width = current.width
         val height = current.height

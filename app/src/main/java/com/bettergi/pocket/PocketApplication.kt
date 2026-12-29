@@ -7,6 +7,7 @@ import android.os.Process
 import android.util.Log
 import com.bettergi.pocket.analytics.BaiduAnalytics
 import com.bettergi.pocket.input.InputAccessibilityService
+import com.bettergi.pocket.logging.RuntimeLog
 import com.bettergi.pocket.pathing.map.AndroidMapAssetSource
 import com.bettergi.pocket.pathing.map.MapManager
 import com.bettergi.pocket.recognition.ocr.OcrFactory
@@ -14,6 +15,10 @@ import com.bettergi.pocket.recognition.opencv.OpenCvRuntime
 import java.io.File
 
 class PocketApplication : Application() {
+    internal val runtimeLog by lazy {
+        RuntimeLog(directory = { File(noBackupFilesDir, "runtime-logs") })
+    }
+
     override fun onCreate() {
         super.onCreate()
         InputAccessibilityService.attach(this)

@@ -47,6 +47,8 @@ import androidx.core.widget.ImageViewCompat
 import androidx.core.view.doOnPreDraw
 import com.bettergi.pocket.R
 import com.bettergi.pocket.BuildConfig
+import com.bettergi.pocket.PocketApplication
+import com.bettergi.pocket.logging.ExportLogActivity
 import com.bettergi.pocket.analytics.BaiduAnalytics
 import com.bettergi.pocket.bilibili.BilibiliSpaceOpener
 import com.bettergi.pocket.feature.autopick.AutoPickFeature
@@ -72,6 +74,7 @@ class OverlayWindowController(
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val runtimeLog = (context.applicationContext as PocketApplication).runtimeLog
     private val mainHandler = Handler(Looper.getMainLooper())
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var lastScreenW = 0
@@ -203,6 +206,63 @@ class OverlayWindowController(
         }
     }
 
+    init {
+        if (prefs.getBoolean(KEY_LOCAL_LOG, false)) startLocalLog()
+    }
+
+    private fun startLocalLog() {
+        val display = context.resources.displayMetrics
+        val edition = if (BuildConfig.PATHING_ENABLED) "完整版" else "剧情版"
+        runtimeLog.start(
+            "开始记录 BetterGI Pocket ${BuildConfig.VERSION_NAME} $edition Android ${Build.VERSION.RELEASE} " +
+                "${display.widthPixels}x${display.heightPixels}",
+        ) { error ->
+            Log.e(TAG, "Cannot save runtime log", error)
+            mainHandler.post {
+                if (!runtimeLog.recording) {
+                    prefs.edit().putBoolean(KEY_LOCAL_LOG, false).apply()
+                    rootView?.findViewById<SwitchCompat>(R.id.overlay_switch_local_log)?.isChecked = false
+                    Toast.makeText(context, "日志写入失败，已停止保存，请检查剩余空间", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        runtimeLog.record("当前设置 ${settingsRepository.get()}")
+    }
+
+    private fun bindLocalLog(root: View) {
+        root.findViewById<SwitchCompat>(R.id.overlay_switch_local_log).apply {
+            isChecked = runtimeLog.recording
+            setOnCheckedChangeListener { _, checked ->
+                if (checked == runtimeLog.recording) return@setOnCheckedChangeListener
+                prefs.edit().putBoolean(KEY_LOCAL_LOG, checked).apply()
+                if (checked) startLocalLog() else runtimeLog.stop()
+                val hint = if (checked) "日志仅保存在本机，可随时导出" else "已停止保存，已有日志仍可导出"
+                Toast.makeText(context, hint, Toast.LENGTH_SHORT).show()
+            }
+        }
+        root.findViewById<View>(R.id.overlay_export_log).setOnClickListener { button ->
+            button.isEnabled = false
+            runtimeLog.hasLogs { result ->
+                mainHandler.post {
+                    if (root !== rootView) return@post
+                    button.isEnabled = true
+                    if (result.getOrNull() != true) {
+                        val hint = if (result.isFailure) "读取本地日志失败" else "暂无记录，请先开启「保存运行日志」"
+                        Toast.makeText(context, hint, Toast.LENGTH_LONG).show()
+                        return@post
+                    }
+                    setExpanded(false)
+                    try {
+                        context.startActivity(Intent(context, ExportLogActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (e: RuntimeException) {
+                        Log.w(TAG, "Cannot start log export", e)
+                        Toast.makeText(context, "无法打开日志导出界面", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
     fun show() {
         if (rootView != null || !Settings.canDrawOverlays(context)) return
         themedContext = OverlayUi.context(context)
@@ -252,6 +312,7 @@ class OverlayWindowController(
         root.findViewById<View>(R.id.overlay_collapse).setOnClickListener { setExpanded(false) }
         root.setOnTouchListener { _, event -> if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) { collapseOnOutsideTouch(); true } else false }
         logToggleButton?.setOnClickListener { setLogWindowVisible(!logWindowVisible) }
+        bindLocalLog(root)
         pathingRow?.setOnClickListener {
             setExpanded(false)
             if (routeRunning) expandStatusBar() else onPathingOpen?.invoke()
@@ -769,14 +830,17 @@ class OverlayWindowController(
         logExpanded = true; applyLogMode(); refreshStatus()
     }
 
-    private fun appendLog(message: String, level: LogLevel = LogLevel.Info) { mainHandler.post {
-        // 路线文件名由批执行器统一缩短，保留其他日志中的有效上下文。
-        if (logLines.size >= MAX_LOG_LINES) logLines.removeFirst()
-        logLines.addLast(LogLine(logTimeFormat.format(Date()), message, level))
-        logFollow.changed()
-        scheduleLogRender()
-        refreshLogTitle()
-    } }
+    private fun appendLog(message: String, level: LogLevel = LogLevel.Info) {
+        // 在事件发生时判断开关，不受主线程积压、日志窗隐藏或翻看历史影响。
+        runtimeLog.record(message, level.name.uppercase(Locale.ROOT))
+        mainHandler.post {
+            if (logLines.size >= MAX_LOG_LINES) logLines.removeFirst()
+            logLines.addLast(LogLine(logTimeFormat.format(Date()), message, level))
+            logFollow.changed()
+            scheduleLogRender()
+            refreshLogTitle()
+        }
+    }
 
     // 查看历史时冻结正文，后台仍保留最近的日志，队首淘汰不会改变正在读的位置。
     private fun scheduleLogRender() {
@@ -1367,6 +1431,7 @@ class OverlayWindowController(
     private companion object {
         private const val TAG = "BetterGI.Pathing"
         private const val PREFS_NAME = "overlay_window"
+        private const val KEY_LOCAL_LOG = "save_runtime_log"
         private const val KEY_X = "x"
         private const val KEY_Y = "y"
         private const val KEY_LOG_X = "log_x"

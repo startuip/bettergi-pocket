@@ -33,6 +33,7 @@ internal class AutoEnterGameFeature(
     private val log: (String) -> Unit,
     private val now: () -> Long = SystemClock::elapsedRealtime,
     private val onStatus: (EntryStatus) -> Unit = {},
+    private val onError: (String, Exception) -> Unit = { _, _ -> },
     private val executor: Executor = Executor { it.run() },
 ) : TriggerFeature {
     override val key = "AutoEnterGame"
@@ -157,6 +158,7 @@ internal class AutoEnterGameFeature(
                     crop.use { recognize(it, area.width, area.height, settings, actions, expiresAt, requestEpoch, before) }
                 } catch (e: Exception) {
                     Log.e(key, "入口识别失败", e)
+                    onError("入口识别失败", e)
                 } finally {
                     recognizing = false
                 }

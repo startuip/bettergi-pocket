@@ -7,6 +7,7 @@ import com.bettergi.pocket.overlay.OverlayWindowController
 
 class AccessibilityAutomationController(
     private val overlayController: OverlayWindowController,
+    private val onWarning: (String) -> Unit,
 ) : AutomationController {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val restorePassthrough = Runnable { overlayController.restoreClickPassthrough() }
@@ -21,6 +22,7 @@ class AccessibilityAutomationController(
         if (!InputAccessibilityService.isConnected()) {
             action.onDispatched?.invoke(false)
             Log.w(TAG, "skip click, accessibility service is not connected")
+            onWarning("无障碍服务未连接，跳过点击 (${action.x}, ${action.y})")
             return
         }
         mainHandler.post {
@@ -36,6 +38,7 @@ class AccessibilityAutomationController(
                     overlayController.restoreClickPassthrough()
                 }
                 Log.w(TAG, "dispatchGesture failed at ${action.x},${action.y}")
+                onWarning("无障碍手势提交失败 (${action.x}, ${action.y})")
                 return@post
             }
             if (needPassthrough) {
