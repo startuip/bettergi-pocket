@@ -5,10 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -77,7 +74,6 @@ class InputAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "BetterGI.Input"
         const val DEFAULT_PROMPT = "请开启无障碍权限，才能模拟点击"
-        const val CRASHED_PROMPT = "无障碍服务已异常，请先关闭再重新打开"
         const val ACTION_STATE_CHANGED = "com.bettergi.pocket.action.ACCESSIBILITY_CHANGED"
         private const val AUTHORITY_SUFFIX = ".a11y"
         private const val METHOD_STATUS = "status"
@@ -107,8 +103,6 @@ class InputAccessibilityService : AccessibilityService() {
         private const val KEY_ID = "id"
         private const val KEY_DURATION = "duration"
         private const val KEY_OK = "ok"
-        private const val BIND_GRACE_MS = 2000L
-        private const val BIND_POLL_MS = 250L
 
         @Volatile
         private var instance: InputAccessibilityService? = null
@@ -128,9 +122,6 @@ class InputAccessibilityService : AccessibilityService() {
 
         @Volatile
         private var appContext: Context? = null
-
-        private val recoverHandler = Handler(Looper.getMainLooper())
-        private var recoverCheck: Runnable? = null
 
         private val TRANSIENT_PACKAGES = setOf(
             "android",
@@ -229,67 +220,25 @@ class InputAccessibilityService : AccessibilityService() {
         }
 
         fun health(context: Context): AccessibilityServiceHealth.State {
-            return AccessibilityServiceHealth.state(isConnected(), isEnabledInSettings(context))
+            val connected = isConnected()
+            return AccessibilityServiceHealth.state(connected, !connected && isEnabledInSettings(context))
         }
 
         fun isEnabled(context: Context): Boolean = isConnected()
 
-        fun openSettings(context: Context) {
-            val component = ComponentName(context, InputAccessibilityService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                try {
-                    context.startActivity(
-                        Intent(ACTION_ACCESSIBILITY_DETAILS_SETTINGS).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            putExtra(Intent.EXTRA_COMPONENT_NAME, component)
-                        },
-                    )
-                    return
-                } catch (_: Exception) {
-                }
-            }
-            val highlight = component.flattenToString()
-            val args = Bundle().apply { putString(EXTRA_FRAGMENT_ARG_KEY, highlight) }
-            context.startActivity(
-                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    putExtra(EXTRA_FRAGMENT_ARG_KEY, highlight)
-                    putExtra(EXTRA_SHOW_FRAGMENT_ARGS, args)
-                },
-            )
-        }
-
         fun ensureEnabled(context: Context, message: String = DEFAULT_PROMPT): Boolean {
-            if (isConnected()) return true
-            val prompt = if (isEnabledInSettings(context)) CRASHED_PROMPT else message
-            Toast.makeText(context, prompt, Toast.LENGTH_LONG).show()
-            openSettings(context)
-            return false
-        }
-
-        fun promptIfDisconnected(context: Context, graceMs: Long = BIND_GRACE_MS) {
-            val app = context.applicationContext
-            cancelRecoverCheck()
-            val startedAt = SystemClock.uptimeMillis()
-            val runnable = object : Runnable {
-                override fun run() {
-                    if (isConnected()) return
-                    if (SystemClock.uptimeMillis() - startedAt < graceMs) {
-                        recoverHandler.postDelayed(this, BIND_POLL_MS)
-                        return
-                    }
-                    if (isEnabledInSettings(app)) {
-                        ensureEnabled(app)
-                    }
+            when (health(context)) {
+                AccessibilityServiceHealth.State.CONNECTED -> return true
+                AccessibilityServiceHealth.State.DISABLED -> {
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    AccessibilitySettings.open(context)
+                }
+                AccessibilityServiceHealth.State.DISCONNECTED -> {
+                    // 系统设置在前台时可能暂时解绑，避免把用户再次带回设置列表。
+                    Toast.makeText(context, "无障碍已开启，请回桌面等待连接", Toast.LENGTH_LONG).show()
                 }
             }
-            recoverCheck = runnable
-            recoverHandler.post(runnable)
-        }
-
-        fun cancelRecoverCheck() {
-            recoverCheck?.let(recoverHandler::removeCallbacks)
-            recoverCheck = null
+            return false
         }
 
         fun click(x: Int, y: Int, durationMs: Long = 50L): Boolean {
@@ -454,10 +403,5 @@ class InputAccessibilityService : AccessibilityService() {
         private fun bridgeUri(context: Context): Uri {
             return Uri.parse("content://${context.packageName}$AUTHORITY_SUFFIX")
         }
-
-        private const val ACTION_ACCESSIBILITY_DETAILS_SETTINGS =
-            "android.settings.ACCESSIBILITY_DETAILS_SETTINGS"
-        private const val EXTRA_FRAGMENT_ARG_KEY = ":settings:fragment_args_key"
-        private const val EXTRA_SHOW_FRAGMENT_ARGS = ":settings:show_fragment_args"
     }
 }

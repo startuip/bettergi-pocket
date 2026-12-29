@@ -26,6 +26,21 @@ class AccessibilityServiceHealthTest {
     }
 
     @Test
+    fun `a live connection wins even if settings no longer lists the service`() {
+        assertEquals(
+            AccessibilityServiceHealth.State.CONNECTED,
+            AccessibilityServiceHealth.state(connected = true, listedInSettings = false),
+        )
+    }
+
+    @Test
+    fun `release service is distinct from the same class in another installed edition`() {
+        val release = "com.bettergi.pocket.autoenter/com.bettergi.pocket.input.InputAccessibilityService"
+        assertTrue(AccessibilityServiceHealth.isListed("$fullName:$release", release))
+        assertFalse(AccessibilityServiceHealth.isListed("$fullName:$shortName", release))
+    }
+
+    @Test
     fun `not listed means disabled`() {
         assertEquals(
             AccessibilityServiceHealth.State.DISABLED,

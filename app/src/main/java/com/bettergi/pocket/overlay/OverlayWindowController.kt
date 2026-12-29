@@ -57,6 +57,7 @@ import com.bettergi.pocket.feature.autoskip.AutoSkipEvents
 import com.bettergi.pocket.genshin.GenshinLaunchResult
 import com.bettergi.pocket.genshin.GenshinLauncher
 import com.bettergi.pocket.input.AccessibilityServiceHealth
+import com.bettergi.pocket.input.AccessibilitySettings
 import com.bettergi.pocket.input.InputAccessibilityService
 import com.bettergi.pocket.settings.TriggerSettings
 import com.bettergi.pocket.settings.TriggerSettingsRepository
@@ -174,6 +175,7 @@ class OverlayWindowController(
 
     private val idleFadeRunnable = Runnable { fadeBubble(IDLE_ALPHA) }
     private var a11yWarningReady = false
+    private var loggedA11yState: AccessibilityServiceHealth.State? = null
     private val refreshA11ySoon = Runnable { refreshStatus() }
     private val refreshA11yLater = Runnable {
         a11yWarningReady = true
@@ -213,6 +215,7 @@ class OverlayWindowController(
     }
 
     private fun startLocalLog() {
+        loggedA11yState = null
         val display = context.resources.displayMetrics
         val edition = if (BuildConfig.PATHING_ENABLED) "完整版" else "剧情版"
         runtimeLog.start(
@@ -277,7 +280,7 @@ class OverlayWindowController(
         statusText = root.findViewById<TextView>(R.id.overlay_status_text).also { text ->
             text.setOnClickListener {
                 if (InputAccessibilityService.health(themedContext) != AccessibilityServiceHealth.State.CONNECTED)
-                    InputAccessibilityService.ensureEnabled(themedContext)
+                    AccessibilitySettings.open(themedContext)
                 else if (routeRunning || readoutRunning) expandStatusBar()
             }
         }
@@ -328,9 +331,14 @@ class OverlayWindowController(
         root.findViewById<View>(R.id.overlay_bilibili).setOnClickListener { openBilibiliSpace() }
         root.findViewById<View>(R.id.overlay_exit).setOnClickListener { exitAssistant() }
         root.findViewById<TextView>(R.id.overlay_warning_action).setOnClickListener {
-            if (InputAccessibilityService.health(themedContext) != AccessibilityServiceHealth.State.CONNECTED)
-                InputAccessibilityService.ensureEnabled(themedContext)
-            else { captureInterrupted = false; settingsRepository.setScreenShareEnabled(true) }
+            if (!InputAccessibilityService.isConnected()) {
+                AccessibilitySettings.open(themedContext)
+            } else if (captureInterrupted) {
+                captureInterrupted = false
+                settingsRepository.setScreenShareEnabled(true)
+            } else {
+                refreshStatus()
+            }
         }
         switchEnabled?.contentDescription = "共享屏幕"
         switchEnabled?.setOnCheckedChangeListener { _, checked ->
@@ -636,7 +644,8 @@ class OverlayWindowController(
 
         if (value) {
             refreshLaunchHint()
-            resizePanel()
+            // 从系统设置返回时，悬浮窗不会收到 Activity.onResume。展开时重新查实际连接。
+            refreshStatus()
             mainHandler.removeCallbacks(idleFadeRunnable)
             panel.alpha = 0f
             panel.scaleX = 0.84f
@@ -967,10 +976,14 @@ class OverlayWindowController(
         val away = enabled && entryStatus == EntryStatus.AWAY
         val talking = isTalking() && !away
         val a11yHealth = InputAccessibilityService.health(themedContext)
+        if (runtimeLog.recording && a11yHealth != loggedA11yState) {
+            runtimeLog.record("无障碍状态 $a11yHealth")
+            loggedA11yState = a11yHealth
+        }
         val a11yDisconnected = a11yWarningReady && a11yHealth == AccessibilityServiceHealth.State.DISCONNECTED
         val a11yUnavailable = a11yWarningReady && a11yHealth != AccessibilityServiceHealth.State.CONNECTED
         val colorRes = when {
-            a11yDisconnected -> R.color.overlay_status_warn
+            a11yUnavailable -> R.color.overlay_status_warn
             away -> R.color.overlay_status_off
             talking -> R.color.overlay_status_on
             enabled -> R.color.overlay_status_on
@@ -982,11 +995,13 @@ class OverlayWindowController(
                 DrawableCompat.setTint(DrawableCompat.wrap(drawable).mutate(), color)
             }
         statusText?.text = when {
-            a11yUnavailable -> "无障碍异常"
+            a11yDisconnected -> "等待连接"
+            a11yUnavailable -> "无障碍未开启"
             routeRunning -> progress?.let { "路线 ${it.index}/${it.total}" } ?: "路线执行中"
             readoutRunning -> "坐标显示中"
             talking -> "对话中"
             enabled -> entryStatus?.title ?: "共享中"
+            a11yHealth == AccessibilityServiceHealth.State.CONNECTED -> "无障碍已连接"
             else -> "未共享"
         }
         statusText?.setTextColor(ContextCompat.getColor(themedContext, when {
@@ -997,7 +1012,12 @@ class OverlayWindowController(
             else -> R.color.pocket_text_secondary
         }))
         rootView?.findViewById<View>(R.id.overlay_warning)?.visibility = if (a11yUnavailable || captureInterrupted) View.VISIBLE else View.GONE
-        rootView?.findViewById<TextView>(R.id.overlay_warning_text)?.text = if (a11yUnavailable) "无障碍未连接" else "屏幕共享被中断"
+        rootView?.findViewById<TextView>(R.id.overlay_warning_text)?.text = when {
+            a11yDisconnected -> "无障碍已开启，尚未连接"
+            a11yUnavailable -> "请开启无障碍服务"
+            else -> "屏幕共享被中断"
+        }
+        rootView?.findViewById<TextView>(R.id.overlay_warning_action)?.text = if (a11yDisconnected) "去设置" else "去开启"
         refreshLogTitle()
         if (expanded) resizePanel()
         val badge = chatBadge

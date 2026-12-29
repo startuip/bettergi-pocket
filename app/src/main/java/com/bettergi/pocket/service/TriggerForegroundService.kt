@@ -30,6 +30,7 @@ import com.bettergi.pocket.feature.autoskip.isDialogueScene
 import com.bettergi.pocket.genshin.GenshinLaunchMonitor
 import com.bettergi.pocket.genshin.GenshinLauncher
 import com.bettergi.pocket.input.AccessibilityAutomationController
+import com.bettergi.pocket.input.AccessibilitySettings
 import com.bettergi.pocket.input.GameWindow
 import com.bettergi.pocket.input.InputAccessibilityService
 import com.bettergi.pocket.input.WindowSnapshot
@@ -269,7 +270,7 @@ class TriggerForegroundService : Service() {
             log = { overlayController.log(it) },
             preflight = { pathingController.preflight() },
             fix = { check -> when (check.action) {
-                PathingPreflight.Action.Accessibility -> InputAccessibilityService.ensureEnabled(this)
+                PathingPreflight.Action.Accessibility -> AccessibilitySettings.open(this)
                 PathingPreflight.Action.ScreenShare -> settingsRepository.setScreenShareEnabled(true)
                 null -> Unit
             } },
@@ -294,7 +295,6 @@ class TriggerForegroundService : Service() {
                 startInForeground(sharing = captureController.isRunning())
                 overlayController.show()
                 refreshPathingPanel()
-                InputAccessibilityService.promptIfDisconnected(applicationContext)
             }
             ACTION_PATHING_ROUTE -> refreshPathingPanel()
             ACTION_DEBUG_READOUT -> if (BuildConfig.DEBUG && BuildConfig.PATHING_ENABLED) {
@@ -394,7 +394,6 @@ class TriggerForegroundService : Service() {
     private fun shutdown() {
         if (shutDown) return
         shutDown = true
-        InputAccessibilityService.cancelRecoverCheck()
         genshinLaunchMonitor.stop()
         if (::pathingController.isInitialized) {
             pathingController.stop()
