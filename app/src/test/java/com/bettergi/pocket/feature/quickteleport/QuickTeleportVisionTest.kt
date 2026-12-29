@@ -73,6 +73,19 @@ class QuickTeleportVisionTest {
         }
     }
 
+    @Test fun mapRecoveryRequiresControlsOnBothSides() {
+        fun isMap(left: Boolean, right: Boolean): Boolean {
+            val frame = Mat.zeros(1904, 3040, CvType.CV_8UC3)
+            if (left) crop(frame, "map-settings", 0, 1550, 1.0)
+            if (right) crop(frame, "map-close", 2500, 0, 1.0)
+            return CaptureContent.fromBgr(frame, 3040, 1904).use { vision.isMap(it.captureRectArea) }
+        }
+        assertFalse(isMap(false, true))
+        assertFalse(isMap(true, false))
+        assertTrue(isMap(true, true))
+        assertTrue(templates.size <= 4)
+    }
+
     @Test fun requiresMapControlsAndActualButton() {
         fun panel(knob: Boolean, positive: Boolean): TeleportTarget? {
             val frame = Mat.zeros(1904, 3040, CvType.CV_8UC3)

@@ -1,6 +1,7 @@
 package com.bettergi.pocket.service
 
 import android.app.Notification
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -10,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import android.widget.Toast
 import com.bettergi.pocket.BuildConfig
@@ -18,6 +20,7 @@ import com.bettergi.pocket.PocketApplication
 import com.bettergi.pocket.R
 import com.bettergi.pocket.capture.CapturePermissionActivity
 import com.bettergi.pocket.capture.ScreenCaptureController
+import com.bettergi.pocket.capture.VisibilityRecovery
 import com.bettergi.pocket.feature.autoenter.AutoEnterGameFeature
 import com.bettergi.pocket.feature.autopick.AutoPickFeature
 import com.bettergi.pocket.feature.quickteleport.QuickTeleportFeature
@@ -45,6 +48,7 @@ import com.bettergi.pocket.pathing.vision.PhoneHud
 import com.bettergi.pocket.pathing.vision.UnavailablePathingVision
 import com.bettergi.pocket.pathing.settings.PathingSettingsRepository
 import com.bettergi.pocket.recognition.RecognitionAssets
+import com.bettergi.pocket.recognition.CaptureContent
 import com.bettergi.pocket.settings.TriggerSettings
 import com.bettergi.pocket.settings.TriggerSettingsRepository
 import com.bettergi.pocket.trigger.TriggerEngine
@@ -124,19 +128,32 @@ class TriggerForegroundService : Service() {
             canAutoLaunch = { !requestingCapturePermission && !shutDown },
         )
         recognitionAssets = RecognitionAssets(applicationContext.assets)
+        val mapVision = QuickTeleportVision.fromAssets(applicationContext.assets)
+        val recognizeGame: (CaptureContent) -> Boolean = { content ->
+            val area = content.captureRectArea
+            val paimon = recognitionAssets.get("Common", "MainPaimon", area)
+            AutoEnterGameFeature.hasPaimon(area, paimon) || isDialogueScene(content, recognitionAssets) ||
+                mapVision.isMap(area)
+        }
         engine = TriggerEngine(
             onError = runtimeLog::error,
             settingsRepository = settingsRepository,
             captureController = captureController,
+            visibility = {
+                if (captureController.systemVisible()) VisibilityRecovery.Mode.VISIBLE
+                else captureController.checkVisibility(foregroundWindow())
+            },
+            recognizeGame = recognizeGame,
+            inputAllowed = ::inputAllowed,
+            onRecovered = {
+                overlayController.log(if (inputAllowed()) "横屏恢复：已确认原神画面"
+                    else "已识别原神画面，前台应用待确认，若点击未恢复请重新共享")
+            },
             features = listOf(
                 AutoEnterGameFeature(
                     onError = runtimeLog::error,
                     executor = entryOcr,
-                    inGame = { content ->
-                        val paimon = recognitionAssets.get("Common", "MainPaimon", content.captureRectArea)
-                        AutoEnterGameFeature.hasPaimon(content.captureRectArea, paimon) ||
-                            isDialogueScene(content, recognitionAssets)
-                    },
+                    inGame = recognizeGame,
                     currentSettings = settingsRepository::get,
                     window = ::visibleGameWindow,
                     onStatus = overlayController::setEntryStatus,
@@ -144,7 +161,7 @@ class TriggerForegroundService : Service() {
                 ),
                 AutoPickFeature(),
                 QuickTeleportFeature(
-                    detect = QuickTeleportVision.fromAssets(applicationContext.assets)::detect,
+                    detect = mapVision::detect,
                     currentSettings = settingsRepository::get,
                     gameWindow = { visibleGameWindow()?.state ?: GameWindow.OTHER },
                     log = { overlayController.log(it) },
@@ -152,7 +169,7 @@ class TriggerForegroundService : Service() {
                 AutoSkipFeature(
                     recognitionAssets, overlayController,
                     canClick = {
-                        !shutDown && captureController.isContentVisible() &&
+                        !shutDown && inputAllowed() &&
                             settingsRepository.get().let { it.screenShareEnabled && it.autoSkipEnabled }
                     },
                     canClaim = { session ->
@@ -171,14 +188,34 @@ class TriggerForegroundService : Service() {
 
     @Volatile private var lastWindowReason: String? = null
 
+    private val power by lazy { getSystemService(PowerManager::class.java) }
+    private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
+
+    // 独立于投屏的可见性通知，避免通知丢失后连前台窗口也不再查询。
+    private fun foregroundWindow(): WindowSnapshot? {
+        val size = captureController.capturedSize() ?: return null
+        if (shutDown || size.first <= size.second ||
+            resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT ||
+            power?.isInteractive != true || keyguard?.isKeyguardLocked == true) return null
+        return InputAccessibilityService.windowSnapshot()
+    }
+
+    private fun inputAllowed(): Boolean {
+        if (shutDown || !settingsRepository.get().screenShareEnabled) return false
+        return captureController.allowsInput(foregroundWindow()) {
+            InputAccessibilityService.isGenshinInForeground() == true
+        }
+    }
+
     private fun visibleGameWindow(): WindowSnapshot? {
-        val size = captureController.capturedSize()
-        val visible = !shutDown && captureController.isContentVisible() &&
-            resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT &&
-            size != null && size.first > size.second
-        val window = if (visible) InputAccessibilityService.windowSnapshot() else null
+        val raw = foregroundWindow()
+        val mode = captureController.checkVisibility(raw)
+        val window = raw.takeIf { mode == VisibilityRecovery.Mode.VISIBLE || mode == VisibilityRecovery.Mode.RECOVERED }
         if (runtimeLog.recording) {
             val reason = when {
+                mode == VisibilityRecovery.Mode.PROBE -> "系统仍报不可见，等待新画面复核"
+                mode == VisibilityRecovery.Mode.BLOCKED && raw?.state == GameWindow.OTHER -> "其它应用窗口"
+                mode == VisibilityRecovery.Mode.BLOCKED && raw?.state == GameWindow.DISCONNECTED -> "无障碍未连接"
                 window == null -> "共享不可见或非横屏"
                 window.tentative -> "临时窗口，等待游戏画面复核"
                 window.state == GameWindow.GAME -> "原神窗口"

@@ -17,6 +17,7 @@ import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
 import android.view.WindowManager
+import com.bettergi.pocket.input.WindowSnapshot
 import com.bettergi.pocket.recognition.area.GameUiCalibration
 import com.bettergi.pocket.recognition.area.GameUiCalibrator
 import com.bettergi.pocket.recognition.RecognitionAssets
@@ -47,7 +48,7 @@ class ScreenCaptureController(
         if (isCurrent(value) && recovery.confirmed()) runtimeLog.record("横屏恢复：已重新识别游戏画面")
     }
 
-    private var contentVisible = false
+    private val visibility = VisibilityRecovery()
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
@@ -68,8 +69,39 @@ class ScreenCaptureController(
         mediaProjection != null && virtualDisplay != null && imageReader != null
     }
 
-    fun isContentVisible(): Boolean = synchronized(lock) {
-        mediaProjection != null && contentVisible
+    internal fun systemVisible(): Boolean = synchronized(lock) {
+        mediaProjection != null && visibility.mode == VisibilityRecovery.Mode.VISIBLE
+    }
+
+    internal fun checkVisibility(window: WindowSnapshot?): VisibilityRecovery.Mode = synchronized(lock) {
+        if (mediaProjection == null) return VisibilityRecovery.Mode.BLOCKED
+        val previous = visibility.mode
+        val mode = visibility.check(window)
+        if (previous == VisibilityRecovery.Mode.RECOVERED && mode != previous) {
+            invalidateFramesLocked()
+            runtimeLog.record("共享复核失效，暂停自动操作")
+        }
+        if (mode == VisibilityRecovery.Mode.PROBE && previous != mode) {
+            runtimeLog.record("未收到共享恢复可见通知，开始横屏画面复核")
+        }
+        mode
+    }
+
+    internal fun allowsInput(window: WindowSnapshot?, usageConfirmsGame: () -> Boolean): Boolean {
+        val confirmed = window?.tentative == true && !systemVisible() && usageConfirmsGame()
+        return synchronized(lock) {
+            checkVisibility(window)
+            mediaProjection != null && visibility.allowsInput(window, SystemClock.elapsedRealtime(), confirmed)
+        }
+    }
+
+    internal fun confirmVisibility(frame: CapturedBgrFrame, matched: Boolean): Boolean = synchronized(lock) {
+        if (!isCurrent(frame.generation) || !frame.fresh || frame.sequence != frameSequence ||
+            !visibility.verify(frame.sequence, SystemClock.elapsedRealtime(), matched)
+        ) return false
+        recovery.confirmed()
+        runtimeLog.record("横屏恢复：连续两张新画面已确认原神，恢复识别")
+        true
     }
 
     fun capturedSize(): Pair<Int, Int>? = synchronized(lock) {
@@ -85,7 +117,7 @@ class ScreenCaptureController(
             val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val projection = manager.getMediaProjection(resultCode, data) ?: return
             mediaProjection = projection
-            contentVisible = true
+            visibility.visibility(true, 0L)
 
             val cb = object : MediaProjection.Callback() {
                 override fun onStop() {
@@ -94,8 +126,11 @@ class ScreenCaptureController(
 
                 override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
                     synchronized(lock) {
-                        if (mediaProjection === projection && contentVisible != isVisible) {
-                            contentVisible = isVisible
+                        if (mediaProjection === projection &&
+                            (isVisible != (visibility.mode == VisibilityRecovery.Mode.VISIBLE) ||
+                                visibility.mode == VisibilityRecovery.Mode.RECOVERED)
+                        ) {
+                            visibility.visibility(isVisible, System.currentTimeMillis())
                             runtimeLog.record(if (isVisible) "共享画面恢复可见" else "共享画面不可见")
                             invalidateFramesLocked()
                             val reader = imageReader
@@ -146,8 +181,27 @@ class ScreenCaptureController(
      * 这两种情况都复用上一帧 RGBA，避免识别直接停掉。拷像素期间持锁，防止
      * [MediaProjection.Callback.onCapturedContentResize] 关掉仍在使用的 ImageReader。
      */
-    fun acquireLatestBgr(): CapturedBgrFrame? = synchronized(lock) {
-        if (!contentVisible) {
+    fun acquireLatestBgr(): CapturedBgrFrame? = acquireFrame(null, false)
+
+    internal fun acquireTriggerFrame(generation: Long, probe: Boolean): CapturedBgrFrame? =
+        acquireFrame(generation, probe)
+
+    private fun acquireFrame(expected: Long?, probe: Boolean): CapturedBgrFrame? = synchronized(lock) {
+        if (expected != null && !isCurrent(expected)) return null
+        val allowed = when (visibility.mode) {
+            VisibilityRecovery.Mode.VISIBLE -> !probe
+            VisibilityRecovery.Mode.BLOCKED -> false
+            VisibilityRecovery.Mode.PROBE -> {
+                val now = SystemClock.elapsedRealtime()
+                if (!probe || !visibility.probeDue(now)) return null
+                if (visibility.shouldWarn(now)) {
+                    onRecoveryWarning("共享仍未恢复，若已回到原神请重新开启屏幕共享")
+                }
+                true
+            }
+            VisibilityRecovery.Mode.RECOVERED -> !probe && expected != null
+        }
+        if (!allowed) {
             discardLatestImages()
             return null
         }
@@ -191,6 +245,7 @@ class ScreenCaptureController(
                 cachedHeight = height
                 hasCachedFrame = true
                 lastFrameElapsedMs = now
+                visibility.freshFrame(now)
                 val bgr = MatOps.rgbaToBgr(width, height, packed)
                 if (lastFrameElapsedMs - calibrationElapsedMs >= 3000L) {
                     calibrationElapsedMs = lastFrameElapsedMs
@@ -222,7 +277,8 @@ class ScreenCaptureController(
 
         val now = SystemClock.elapsedRealtime()
         maybeRecoverStalledReaderLocked(now)
-        if (!hasCachedFrame || now - lastFrameElapsedMs > CACHE_MAX_AGE_MS) {
+        if (visibility.mode != VisibilityRecovery.Mode.VISIBLE ||
+            !hasCachedFrame || now - lastFrameElapsedMs > CACHE_MAX_AGE_MS) {
             return null
         }
         return CapturedBgrFrame(
@@ -311,13 +367,16 @@ class ScreenCaptureController(
         if (width <= 0 || height <= 0) return
         val current = imageReader ?: return
         if (current.width == width && current.height == height) return
+        val wasPortrait = current.width < current.height
         if (!replaceReaderLocked(width, height)) return
+        visibility.resized(wasPortrait, width > height)
         recovery.resized(width > height, displayCreatedElapsedMs)
         runtimeLog.record("共享画面尺寸变更 ${width}x$height")
     }
 
     private fun invalidateFramesLocked() {
         generation++
+        visibility.readerChanged()
         GameUiCalibration.clear()
         calibrationElapsedMs = 0L
         hasCachedFrame = false
@@ -361,7 +420,7 @@ class ScreenCaptureController(
         mainHandler.post {
             synchronized(lock) {
                 val reader = imageReader ?: return@synchronized
-                if (!isCurrent(expected) || !contentVisible) return@synchronized
+                if (!isCurrent(expected) || visibility.mode == VisibilityRecovery.Mode.BLOCKED) return@synchronized
                 if (requireStall && frameSequence != sequence) return@synchronized
                 if (!requireStall && !recovery.active) return@synchronized
                 if (replaceReaderLocked(reader.width, reader.height)) {
@@ -377,6 +436,7 @@ class ScreenCaptureController(
      */
     private fun maybeRecoverStalledReaderLocked(now: Long) {
         if (virtualDisplay == null || imageReader == null) return
+        if (visibility.warned) return
         val stalledSince = if (lastFrameElapsedMs > 0) lastFrameElapsedMs else displayCreatedElapsedMs
         if (stalledSince <= 0) return
         if (now - stalledSince < RECOVER_AFTER_MS) return

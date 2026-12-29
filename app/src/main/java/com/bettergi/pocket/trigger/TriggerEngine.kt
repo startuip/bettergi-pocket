@@ -5,6 +5,7 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import com.bettergi.pocket.capture.ScreenCaptureController
+import com.bettergi.pocket.capture.VisibilityRecovery
 import com.bettergi.pocket.input.ActionEmitter
 import com.bettergi.pocket.input.AutomationAction
 import com.bettergi.pocket.input.AutomationController
@@ -12,11 +13,15 @@ import com.bettergi.pocket.pathing.TaskGate
 import com.bettergi.pocket.recognition.CaptureContent
 import com.bettergi.pocket.settings.TriggerSettingsRepository
 
-class TriggerEngine(
+class TriggerEngine internal constructor(
     private val settingsRepository: TriggerSettingsRepository,
     private val captureController: ScreenCaptureController,
     private val features: List<TriggerFeature>,
     private val actionController: AutomationController,
+    private val visibility: () -> VisibilityRecovery.Mode,
+    private val recognizeGame: (CaptureContent) -> Boolean,
+    private val inputAllowed: () -> Boolean,
+    private val onRecovered: () -> Unit,
     private val onError: (String, Exception) -> Unit,
 ) {
     private val thread = HandlerThread("TriggerEngine").apply { start() }
@@ -49,7 +54,8 @@ class TriggerEngine(
     }
 
     private fun actionsFor(generation: Long) = FrameActions(
-        { running && !TaskGate.exclusiveRunning && captureController.isCurrent(generation) }, emitter,
+        { running && !TaskGate.exclusiveRunning && captureController.isCurrent(generation) &&
+            inputAllowed() && captureController.isCurrent(generation) }, emitter,
     )
 
     private val tickRunnable = object : Runnable {
@@ -77,17 +83,29 @@ class TriggerEngine(
                 }
                 val generation = captureController.generation
                 val size = captureController.capturedSize()
-                if (enabled.isEmpty() || size == null || size.first <= size.second) {
+                // 自动进入在切出后会主动停取帧。即使此拍没有启用的触发器，也要能单独复核。
+                val mode = visibility()
+                val probe = mode == VisibilityRecovery.Mode.PROBE &&
+                    (settings.autoEnterGameEnabled || settings.autoSkipEnabled || settings.quickTeleportEnabled)
+                if ((!probe && enabled.isEmpty()) || mode == VisibilityRecovery.Mode.BLOCKED ||
+                    size == null || size.first <= size.second) {
                     captureController.discardLatestImages()
                     handler.postDelayed(this, TICK_INTERVAL_MS)
                     return
                 }
-                val needFrame = enabled.any { it.needsFrame(settings) }
+                val needFrame = probe || enabled.any { it.needsFrame(settings) }
                 if (needFrame) {
-                    val captured = captureController.acquireLatestBgr()
+                    val captured = captureController.acquireTriggerFrame(generation, probe)
                     if (captured != null) {
                         CaptureContent.fromBgr(captured.bgr, captured.width, captured.height, captured.sequence.toInt()).use { content ->
                             if (captured.width <= captured.height) return@use
+                            if (probe) {
+                                // 两张复核帧都只用于识别。通过后从下一张新帧开始处理自动操作。
+                                val matched = recognizeGame(content)
+                                if (visibility() == VisibilityRecovery.Mode.PROBE &&
+                                    captureController.confirmVisibility(captured, matched)) onRecovered()
+                                return@use
+                            }
                             val tick = FeatureTick(captured.width, captured.height, content, captured.fresh, captured.generation)
                             val actions = actionsFor(tick.generation)
                             for (feature in enabled) {
@@ -96,7 +114,7 @@ class TriggerEngine(
                             }
                             if (tick.fresh && tick.gameRecognized) captureController.confirmGameFrame(tick.generation)
                         }
-                    } else {
+                    } else if (!probe) {
                         val tick = FeatureTick(size.first, size.second, content = null, generation = generation)
                         enabled.filterNot { it.needsFrame(settings) }
                             .forEach { it.onTick(tick, settings, actionsFor(generation)) }

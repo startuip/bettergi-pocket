@@ -39,7 +39,7 @@ internal class QuickTeleportVision(
             .map { load("options/$it") }
     }
 
-    fun detect(area: ImageRegion): TeleportTarget? {
+    private fun mapScale(area: ImageRegion): Double? {
         val w = area.width
         val h = area.height
         if (w <= h || h < 320) return null
@@ -51,9 +51,25 @@ internal class QuickTeleportVision(
         val scales = doubleArrayOf(scale, scale * 1.11, scale * 0.91, scale * 1.22)
         val gearBox = IntRect(0, h * 84 / 100, w / 5, h / 6)
         val zoomBox = IntRect(0, h / 4, w / 6, h / 2)
-        val ui = scales.firstOrNull { match(gray, gear, gearBox, it, Threshold.MAP_CHROME) != null }
+        return scales.firstOrNull { match(gray, gear, gearBox, it, Threshold.MAP_CHROME) != null }
             ?: scales.firstOrNull { match(gray, slider, zoomBox, it, 0.88) != null }
-            ?: return null
+    }
+
+    // 横屏复核时额外检查右侧控件，单独出现齿轮或关闭按钮均不作为游戏证据。
+    fun isMap(area: ImageRegion): Boolean {
+        val ui = mapScale(area) ?: return false
+        val w = area.width
+        val h = area.height
+        val gray = area.cacheGreyMatSafe
+        return match(gray, close, IntRect(w * 4 / 5, 0, w / 5, h / 6), ui, Threshold.MAP_CHROME) != null ||
+            match(gray, pin, IntRect(w / 2, h * 4 / 5, w / 2, h / 5), ui, Threshold.TELEPORT_BUTTON) != null
+    }
+
+    fun detect(area: ImageRegion): TeleportTarget? {
+        val ui = mapScale(area) ?: return null
+        val gray = area.cacheGreyMatSafe
+        val w = area.width
+        val h = area.height
 
         val buttonBox = IntRect(w / 2, h * 4 / 5, w / 2, h / 5)
         val button = match(gray, pin, buttonBox, ui, Threshold.TELEPORT_BUTTON)
