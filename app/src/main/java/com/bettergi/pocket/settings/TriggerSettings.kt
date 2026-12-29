@@ -13,4 +13,6 @@ data class TriggerSettings(
     val expeditionEnabled: Boolean = true,
     val redispatchEnabled: Boolean = true,
     val dialogueSession: Long = 0,
+    val quickTeleportEnabled: Boolean = false,
+    val teleportSession: Long = 0,
 )

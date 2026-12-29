@@ -34,8 +34,14 @@ val includePathing = providers.gradleProperty("includePathing").orElse("true").g
 }
 val liteAssetsDir = layout.buildDirectory.dir("generated/liteAssets")
 val prepareLiteAssets by tasks.registering(Sync::class) {
-    from("src/main/assets")
-    exclude("pathing/**", "recognition/Pathing/**", "recognition/Party/**", "licenses/ncnn.txt")
+    from("src/main/assets") {
+        exclude("pathing/**", "recognition/Pathing/**", "recognition/Party/**", "licenses/ncnn.txt")
+    }
+    // 剧情版只复用四个手机地图控件，不打包路线和地图追踪引擎资源。
+    from("src/main/assets/recognition/Pathing") {
+        include("map_settings.png", "map_zoom_knob.png", "map_close.png", "teleport_button.png")
+        into("recognition/QuickTeleport")
+    }
     into(liteAssetsDir)
 }
 

@@ -20,6 +20,8 @@ import com.bettergi.pocket.capture.CapturePermissionActivity
 import com.bettergi.pocket.capture.ScreenCaptureController
 import com.bettergi.pocket.feature.autoenter.AutoEnterGameFeature
 import com.bettergi.pocket.feature.autopick.AutoPickFeature
+import com.bettergi.pocket.feature.quickteleport.QuickTeleportFeature
+import com.bettergi.pocket.feature.quickteleport.QuickTeleportVision
 import com.bettergi.pocket.feature.autoskip.AutoSkipFeature
 import com.bettergi.pocket.feature.autoskip.isDialogueScene
 import com.bettergi.pocket.genshin.GenshinLaunchMonitor
@@ -139,6 +141,12 @@ class TriggerForegroundService : Service() {
                     log = { overlayController.log(it) },
                 ),
                 AutoPickFeature(),
+                QuickTeleportFeature(
+                    detect = QuickTeleportVision.fromAssets(applicationContext.assets)::detect,
+                    currentSettings = settingsRepository::get,
+                    gameWindow = { visibleGameWindow()?.state ?: GameWindow.OTHER },
+                    log = { overlayController.log(it) },
+                ),
                 AutoSkipFeature(
                     recognitionAssets, overlayController,
                     canClick = {

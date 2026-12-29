@@ -47,6 +47,8 @@ class TriggerSettingsRepository(context: Context) {
 
     fun setRedispatchEnabled(enabled: Boolean) = update { it.copy(redispatchEnabled = enabled) }
 
+    fun setQuickTeleportEnabled(enabled: Boolean) = update { it.copy(quickTeleportEnabled = enabled) }
+
     fun setAutoEnterGameEnabled(enabled: Boolean) {
         update { it.copy(autoEnterGameEnabled = enabled) }
     }
@@ -63,10 +65,13 @@ class TriggerSettingsRepository(context: Context) {
             val entry = if (next.screenShareEnabled != old.screenShareEnabled ||
                 next.autoEnterGameEnabled != old.autoEnterGameEnabled
             ) next.copy(autoEnterSession = old.autoEnterSession + 1) else next
-            val updated = if (entry.screenShareEnabled != old.screenShareEnabled ||
+            val dialogue = if (entry.screenShareEnabled != old.screenShareEnabled ||
                 entry.autoSkipEnabled != old.autoSkipEnabled || entry.dailyRewardEnabled != old.dailyRewardEnabled ||
                 entry.expeditionEnabled != old.expeditionEnabled || entry.redispatchEnabled != old.redispatchEnabled
             ) entry.copy(dialogueSession = old.dialogueSession + 1) else entry
+            val updated = if (dialogue.screenShareEnabled != old.screenShareEnabled ||
+                dialogue.quickTeleportEnabled != old.quickTeleportEnabled
+            ) dialogue.copy(teleportSession = old.teleportSession + 1) else dialogue
             if (updated == old) return
             current = updated
             newValue = updated
@@ -78,6 +83,7 @@ class TriggerSettingsRepository(context: Context) {
                 .putBoolean(KEY_DAILY, updated.dailyRewardEnabled)
                 .putBoolean(KEY_EXPEDITION, updated.expeditionEnabled)
                 .putBoolean(KEY_REDISPATCH, updated.redispatchEnabled)
+                .putBoolean(KEY_QUICK_TELEPORT, updated.quickTeleportEnabled)
                 .putBoolean(KEY_AUTO_ENTER, updated.autoEnterGameEnabled)
                 .putBoolean(KEY_AUTO_LAUNCH_GENSHIN, updated.autoLaunchGenshinEnabled)
                 .apply()
@@ -95,6 +101,7 @@ class TriggerSettingsRepository(context: Context) {
         dailyRewardEnabled = prefs.getBoolean(KEY_DAILY, true),
         expeditionEnabled = prefs.getBoolean(KEY_EXPEDITION, true),
         redispatchEnabled = prefs.getBoolean(KEY_REDISPATCH, true),
+        quickTeleportEnabled = prefs.getBoolean(KEY_QUICK_TELEPORT, false),
         autoEnterGameEnabled = prefs.getBoolean(KEY_AUTO_ENTER, false),
         autoLaunchGenshinEnabled = prefs.getBoolean(KEY_AUTO_LAUNCH_GENSHIN, false),
     )
@@ -108,6 +115,7 @@ class TriggerSettingsRepository(context: Context) {
         const val KEY_DAILY = "dailyRewardEnabled"
         const val KEY_EXPEDITION = "expeditionEnabled"
         const val KEY_REDISPATCH = "redispatchEnabled"
+        const val KEY_QUICK_TELEPORT = "quickTeleportEnabled"
         const val KEY_AUTO_ENTER = "autoEnterGameEnabled"
         const val KEY_AUTO_LAUNCH_GENSHIN = "autoLaunchGenshinEnabled"
     }

@@ -122,6 +122,7 @@ class OverlayWindowController(
     private var pendingCollapseOnOutside = false
     private var switchEnabled: SwitchCompat? = null
     private var switchAutoEnter: SwitchCompat? = null
+    private var switchQuickTeleport: SwitchCompat? = null
     private var switchAutoSkip: SwitchCompat? = null
     private var quickSkipChip: TextView? = null
     private var switchAutoPick: SwitchCompat? = null
@@ -194,6 +195,7 @@ class OverlayWindowController(
         try {
             switchEnabled?.isChecked = settings.screenShareEnabled
             switchAutoEnter?.isChecked = settings.autoEnterGameEnabled
+            switchQuickTeleport?.isChecked = settings.quickTeleportEnabled
             switchAutoSkip?.isChecked = settings.autoSkipEnabled
             quickSkipChip?.isSelected = settings.quickSkipDialogueEnabled
             switchAutoPick?.isChecked = settings.autoPickEnabled
@@ -282,6 +284,7 @@ class OverlayWindowController(
         chatBadge = root.findViewById(R.id.overlay_chat_badge)
         switchEnabled = root.findViewById(R.id.overlay_switch_enabled)
         switchAutoEnter = root.findViewById(R.id.overlay_switch_auto_enter)
+        switchQuickTeleport = root.findViewById(R.id.overlay_switch_quick_teleport)
         switchAutoSkip = root.findViewById(R.id.overlay_switch_auto_skip)
         switchAutoPick = root.findViewById(R.id.overlay_switch_auto_pick)
         quickSkipChip = root.findViewById(R.id.overlay_quick_skip_chip)
@@ -347,6 +350,20 @@ class OverlayWindowController(
         root.findViewById<View>(R.id.overlay_row_auto_enter).apply {
             setOnClickListener { switchAutoEnter?.toggle() }
             TooltipCompat.setTooltipText(this, "共享屏幕后识别游戏入口，进入主界面或满 5 分钟后停止")
+        }
+        switchQuickTeleport?.setOnCheckedChangeListener { _, checked ->
+            if (!updatingUi) {
+                settingsRepository.setQuickTeleportEnabled(checked)
+                if (checked && !settingsRepository.get().screenShareEnabled) {
+                    Toast.makeText(themedContext, "共享原神画面后，在大地图点选目标即可快速传送", Toast.LENGTH_SHORT).show()
+                } else if (checked) {
+                    InputAccessibilityService.ensureEnabled(themedContext, "请开启无障碍权限，才能点击传送")
+                }
+            }
+        }
+        root.findViewById<View>(R.id.overlay_row_quick_teleport).apply {
+            setOnClickListener { switchQuickTeleport?.toggle() }
+            TooltipCompat.setTooltipText(this, "在大地图点选目标后自动点击传送，目标重叠时优先选择最上方可识别的传送项")
         }
         switchAutoSkip?.contentDescription = "自动对话"
         switchAutoSkip?.setOnCheckedChangeListener { _, checked ->
@@ -532,6 +549,7 @@ class OverlayWindowController(
         params = null
         switchEnabled = null
         switchAutoEnter = null
+        switchQuickTeleport = null
         switchAutoSkip = null
         quickSkipChip = null
         autoLaunchChip = null
