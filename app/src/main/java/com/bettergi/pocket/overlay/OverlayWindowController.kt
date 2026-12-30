@@ -444,14 +444,19 @@ class OverlayWindowController(
         val safe = OverlayGeometry.safeBounds(windowManager, context.resources.displayMetrics.density,
             OverlayGeometry.cutoutInsets(root))
         val panel = panelView ?: return
+        val nextWidth = minOf(dp(256), safe.width())
+        val contentWidth = (nextWidth - panel.paddingLeft - panel.paddingRight).coerceAtLeast(1)
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(contentWidth, View.MeasureSpec.EXACTLY)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        // 从角落首次展开时面板还没布局，标题换行后的高度要先量出来。
         val header = root.findViewById<View>(R.id.overlay_header)
+        header.measure(widthSpec, heightSpec)
         val available = (safe.height() - dp(32) - header.measuredHeight.coerceAtLeast(dp(40))).coerceAtLeast(dp(48))
         root.findViewById<ScrollView>(R.id.overlay_panel_scroll).apply {
-            measure(View.MeasureSpec.makeMeasureSpec(dp(240), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            measure(widthSpec, heightSpec)
             val nextHeight = measuredHeight.coerceAtMost(available)
             if (layoutParams.height != nextHeight) layoutParams = layoutParams.apply { height = nextHeight }
         }
-        val nextWidth = minOf(dp(256), safe.width())
         if (panel.layoutParams.width != nextWidth) panel.layoutParams = panel.layoutParams.apply { width = nextWidth }
     }
 
