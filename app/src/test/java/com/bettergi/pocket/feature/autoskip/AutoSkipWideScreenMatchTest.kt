@@ -272,6 +272,51 @@ class AutoSkipWideScreenMatchTest {
     }
 
     @Test
+    fun `folded overlay and empty OCR can close an active expedition at the actual cross`() {
+        for ((w, h) in listOf(1280 to 590, 1920 to 885, 2400 to 1080, 2640 to 1216)) {
+            val run = afterRedispatch()
+            val before = run.ocrCalls
+            run.window = GameWindow.UNKNOWN
+            run.expeditionPage(w, h, header = false, recall = true)
+            assertEquals("active page at ${w}x$h", 4, run.points.size)
+            assertEquals(1179 * w / 1280.0, run.points.last().first.toDouble(), 3.0)
+            assertEquals(33 * h / 590.0, run.points.last().second.toDouble(), 3.0)
+            assertEquals(before, run.ocrCalls)
+        }
+    }
+
+    @Test
+    fun `round cross without arrow tips can move with the expedition panel`() {
+        for (shift in listOf(-32, 0, 36)) {
+            val run = afterRedispatch()
+            run.expeditionPage(header = false, recall = true, symbol = "x", shift = shift)
+            run.assertTaps(listOf(801 to 188, 150 to 530, 800 to 470, 1179 + shift to 33))
+        }
+    }
+
+    @Test
+    fun `active card never authorizes tapping an absent dimmed or unrelated cross`() {
+        for (missing in listOf("close", "plus", "bar", "recall", "dimmed", "misaligned")) {
+            val run = afterRedispatch()
+            run.expeditionPage(header = false, recall = missing != "recall", bar = missing != "bar",
+                close = missing != "close", dimmed = missing == "dimmed",
+                symbol = if (missing == "plus") "+" else "x", x = if (missing == "misaligned") 1090 else 1179)
+            assertEquals(missing, 3, run.points.size)
+        }
+    }
+
+    @Test
+    fun `close diagnostics distinguish missing page and missing X without repeating`() {
+        val run = afterRedispatch()
+        repeat(2) { run.expeditionPage(close = false) }
+        repeat(2) { run.expeditionPage(header = false) }
+        assertEquals(1, run.logs.count { "未识别右上角关闭按钮" in it })
+        assertEquals(1, run.logs.count { "未确认派遣页特征" in it })
+        run.expeditionPage(header = false, recall = true)
+        assertEquals(4, run.points.size)
+    }
+
+    @Test
     fun `only a persistent matching expedition page permits one close retry`() {
         val run = afterRedispatch()
         run.expeditionPage()
@@ -1001,24 +1046,45 @@ class AutoSkipWideScreenMatchTest {
             w: Int = 1280, h: Int = 590, elapsed: Long = 1200, header: Boolean = true,
             close: Boolean = true, text: Boolean = false, x: Int = 1179, fresh: Boolean = true,
             generation: Long = 0L, iconSize: Int = 55, statusOnly: Boolean = false, dimmed: Boolean = false,
+            recall: Boolean = false, bar: Boolean = true, symbol: String? = null, shift: Int = 0,
         ) {
             val frame = Mat(h, w, CvType.CV_8UC3, Scalar.all(43.0))
             val sx = w / 1280.0
             val sy = h / 590.0
-            fun place(file: File, left: Int, top: Int, width: Int, height: Int) {
+            // 位置随屏宽变化，图标内部偏移和尺寸都随屏高缩放。
+            fun place(file: File, xAnchor: Int, top: Int, width: Int, height: Int, xOffset: Double = 0.0) {
                 val src = decodeAsset(file)
-                val dst = frame.submat(Rect((left * sx).roundToInt(), (top * sy).roundToInt(),
+                val dst = frame.submat(Rect((xAnchor * sx - xOffset * sy).roundToInt(), (top * sy).roundToInt(),
                     (width * sy).roundToInt(), (height * sy).roundToInt()))
                 try { Imgproc.resize(src, dst, dst.size(), 0.0, 0.0, Imgproc.INTER_AREA) }
                 finally { dst.release(); src.release() }
             }
+            fun point(px: Int, py: Int) = Point((px + shift) * sx, py * sy)
+            val white = Scalar(215.0, 228.0, 237.0)
+            val ink = Scalar(63.0, 52.0, 45.0)
             if (header) place(File(autoSkipDir(), "icon_explore.png"), 87, 17, 29, 32)
-            if (close) {
+            else Imgproc.rectangle(frame, Point(80 * sx, 14 * sy), Point(119 * sx, 87 * sy), ink, -1)
+            if (close && symbol == null) {
                 val crop = File(autoSkipDir(), "../../../../test/resources/recognition/cutout/map-close.png")
-                place(crop, x - (0.54 * iconSize).roundToInt(), 33 - iconSize / 2, iconSize, iconSize)
+                place(crop, x + shift, 33 - iconSize / 2, iconSize, iconSize, 0.54 * iconSize)
+            } else if (close) {
+                Imgproc.circle(frame, point(x, 33), (18 * sy).roundToInt(), white, -1, Imgproc.LINE_AA)
+                val dx = if (symbol == "+") 11 else 8
+                val dy = if (symbol == "+") 0 else 8
+                Imgproc.line(frame, point(x - dx, 33 - dy), point(x + dx, 33 + dy), ink, (4 * sy).roundToInt())
+                Imgproc.line(frame, point(x + dy, 33 - dx), point(x - dy, 33 + dx), ink, (4 * sy).roundToInt())
             }
-            Imgproc.rectangle(frame, Point(909 * sx, 442 * sy), Point(1200 * sx, 489 * sy), Scalar(74.0, 160.0, 227.0), -1)
-            Imgproc.rectangle(frame, Point(1006 * sx, 528 * sy), Point(1200 * sx, 568 * sy), Scalar.all(229.0), -1)
+            if (bar) {
+                Imgproc.rectangle(frame, point(909, 442), point(1200, 489), Scalar(74.0, 160.0, 227.0), -1)
+                Imgproc.putText(frame, "14:59", point(1090, 470), Imgproc.FONT_HERSHEY_SIMPLEX, 0.65 * sy, white, 2)
+            }
+            Imgproc.rectangle(frame, point(1006, 528), point(1200, 568), white, -1)
+            if (recall) {
+                val red = Scalar(90.0, 82.0, 232.0)
+                Imgproc.circle(frame, point(1026, 548), (14 * sy).roundToInt(), ink, -1)
+                Imgproc.circle(frame, point(1026, 548), (8 * sy).roundToInt(), red, (2 * sy).roundToInt())
+                Imgproc.line(frame, point(1021, 554), point(1031, 542), red, (2 * sy).roundToInt())
+            }
             if (dimmed) frame.convertTo(frame, -1, 0.52)
             pageText = buildList {
                 if (text) add(Triple(179, 33, "探索派遣"))

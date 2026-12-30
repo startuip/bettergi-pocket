@@ -26,6 +26,7 @@ internal class GuildRewards(
 
     private var lastClose: IntRect? = null
     private var closeAttempts = 0
+    private var closeWaitReason: String? = null
 
     val closing get() = step == Step.CLOSE
     val active get() = step != Step.MENU && step != Step.DONE
@@ -38,6 +39,7 @@ internal class GuildRewards(
         expeditionPending = false
         lastClose = null
         closeAttempts = 0
+        closeWaitReason = null
         nextScan = 0
     }
 
@@ -137,22 +139,41 @@ internal class GuildRewards(
         return true
     }
 
-    // 关闭叉号与大地图等页面共用。必须同时确认派遣页，召回文字仅作旁证，绝不作为点击目标。
+    private fun waitForClose(reason: String) {
+        if (closeWaitReason != reason) log("探索派遣：$reason")
+        closeWaitReason = reason
+    }
+
+    // 只把真实的右上角叉号传给点击层。派遣卡片可独立于左上角图标和 OCR 确认当前页面。
     private fun closeExpedition(area: ImageRegion, now: Long, tap: GuildTap) {
-        val cross = findAtScales("ExpeditionClose", area)
-        if (cross == null || !isExpeditionPage(area)) {
-            // 已提交关闭后，原页面消失即停止，不能追着下一页的叉号点。
-            if (closeAttempts > 0) step = Step.DONE
+        val card = ExpeditionPanel.activeCard(area)
+        val cross = card?.let { ExpeditionPanel.roundClose(area, it) }
+            ?: findAtScales("ExpeditionClose", area)
+        if (cross == null) {
+            if (closeAttempts > 0) step = Step.DONE else waitForClose("未识别右上角关闭按钮")
+            return
+        }
+        val target = cross.toRect()
+        val activePanel = card != null && ExpeditionPanel.aligned(target, card)
+        if (card != null && !activePanel) {
+            waitForClose("关闭按钮与派遣面板位置不符")
             return
         }
         // 奖励弹窗下层仍可能看见派遣标识和变暗的叉号。
         val patch = area.cacheGreyMatSafe.submat(cross.top, cross.bottom, cross.left, cross.right)
         val bright = try { Core.minMaxLoc(patch).maxVal >= 180 } finally { patch.release() }
-        if (!bright || area.exists(template("Redispatch", area))) return
+        if (!bright || area.exists(template("Redispatch", area))) {
+            waitForClose("等待派遣奖励弹窗消失")
+            return
+        }
+        if (!activePanel && !isExpeditionPage(area)) {
+            if (closeAttempts > 0) step = Step.DONE else waitForClose("已定位关闭按钮，未确认派遣页特征")
+            return
+        }
 
         val previous = lastClose
-        if (previous != null && (abs(previous.centerX - cross.toRect().centerX) > cross.width / 3 ||
-                abs(previous.centerY - cross.toRect().centerY) > cross.height / 3)
+        if (previous != null && (abs(previous.centerX - target.centerX) > cross.width / 3 ||
+                abs(previous.centerY - target.centerY) > cross.height / 3)
         ) {
             step = Step.DONE
             return
@@ -162,8 +183,8 @@ internal class GuildRewards(
             step = Step.DONE
             return
         }
-        val target = cross.toRect()
-        tap(cross, if (previous == null) "退出探索派遣" else "重试退出探索派遣") {
+        val message = if (previous == null) "退出探索派遣" else "重试退出探索派遣"
+        tap(cross, if (activePanel) "$message（右侧面板）" else message) {
             lastClose = target
             closeAttempts++
             nextScan = now + 1_200L
