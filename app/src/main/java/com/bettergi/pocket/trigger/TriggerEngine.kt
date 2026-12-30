@@ -11,7 +11,19 @@ import com.bettergi.pocket.input.AutomationAction
 import com.bettergi.pocket.input.AutomationController
 import com.bettergi.pocket.pathing.TaskGate
 import com.bettergi.pocket.recognition.CaptureContent
+import com.bettergi.pocket.settings.TriggerSettings
 import com.bettergi.pocket.settings.TriggerSettingsRepository
+
+private const val TICK_INTERVAL_MS = 100L
+private const val QUICK_SKIP_INTERVAL_MS = 90L
+
+// 识别时间计入轮询周期；慢帧不追赶积压任务。
+internal fun nextTickDelayMs(elapsedMs: Long, quickSkipRequested: Boolean, settings: TriggerSettings): Long {
+    val quick = quickSkipRequested && settings.screenShareEnabled && settings.autoSkipEnabled &&
+        settings.quickSkipDialogueEnabled
+    val interval = if (quick) QUICK_SKIP_INTERVAL_MS else TICK_INTERVAL_MS
+    return (interval - elapsedMs).coerceAtLeast(16L)
+}
 
 class TriggerEngine internal constructor(
     private val settingsRepository: TriggerSettingsRepository,
@@ -74,6 +86,7 @@ class TriggerEngine internal constructor(
             }
 
             val started = SystemClock.uptimeMillis()
+            var quickSkipRequested = false
             try {
                 // 保留窗口状态轮询。地图追踪仍然独占截图和点击。
                 val enabled = features.filter { it.isEnabled(settings) }
@@ -113,6 +126,7 @@ class TriggerEngine internal constructor(
                                 feature.onTick(tick, settings, actions)
                             }
                             if (tick.fresh && tick.gameRecognized) captureController.confirmGameFrame(tick.generation)
+                            quickSkipRequested = tick.quickSkipRequested
                         }
                     } else if (!probe) {
                         val tick = FeatureTick(size.first, size.second, content = null, generation = generation)
@@ -129,15 +143,13 @@ class TriggerEngine internal constructor(
                 onError("画面识别失败", e)
             }
 
-            // 识别时间计入轮询周期；慢帧不追赶积压任务。
             val elapsed = SystemClock.uptimeMillis() - started
-            if (running) handler.postDelayed(this, (TICK_INTERVAL_MS - elapsed).coerceAtLeast(16L))
+            if (running) handler.postDelayed(this, nextTickDelayMs(elapsed, quickSkipRequested, settingsRepository.get()))
         }
     }
 
     private companion object {
         const val TAG = "BetterGI.Engine"
-        const val TICK_INTERVAL_MS = 100L
         const val WAIT_CAPTURE_MS = 300L
     }
 }

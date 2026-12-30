@@ -53,6 +53,7 @@ class AutoSkipFeature internal constructor(
     private var confirmPromptUntil = 0L
     private var previousSpokenLine = false
     private var nextPromptTap = 0L
+    private var nextNarrationTap = 0L
     private val input = GuildInput(now, canClick, canClaim, gameWindow) { events?.onAutoSkipLog(it) }
 
     override fun isEnabled(settings: TriggerSettings): Boolean =
@@ -92,6 +93,7 @@ class AutoSkipFeature internal constructor(
             lastPromptFrame = null
             confirmPromptUntil = 0L
             nextPromptTap = 0L
+            nextNarrationTap = 0L
             lastUncertainTalkFrame = null
         }
         lastFrameAt = start
@@ -194,14 +196,12 @@ class AutoSkipFeature internal constructor(
         }
         if (!verified) return
         val currentSession = session
-        val valid = {
-            now() - start <= GuildInput.MAX_FRAME_AGE_MS && canClick() && canClaim(currentSession) &&
-                gameWindow() == state
-        }
+        fun validSession() = now() - start <= GuildInput.MAX_FRAME_AGE_MS && canClick() && canClaim(currentSession)
+        val valid = { validSession() && gameWindow() == state }
         if (top == null) {
             missedOptions = 0
             if (guildMenuSeen && !guild.active) return
-            if (settings.quickSkipDialogueEnabled) {
+            if (settings.quickSkipDialogueEnabled && validSession()) {
                 val (x, y) = screenBottomCenter(tick.screenWidth, tick.screenHeight)
                 actions.emit(ClickAction(x, y, canExecute = valid, onDispatched = { accepted ->
                     if (accepted && start >= nextQuickLog) {
@@ -209,6 +209,7 @@ class AutoSkipFeature internal constructor(
                         events?.onAutoSkipLog("对话台词：点击继续 ($x, $y)")
                     }
                 }))
+                tick.quickSkipRequested = tick.fresh
             }
             return
         }
@@ -222,12 +223,13 @@ class AutoSkipFeature internal constructor(
         nextOptionClickAtMs = now() + OPTION_CLICK_COOLDOWN_MS
     }
 
-    // 明确的继续提示沿用电脑版的 1.2 秒间隔。两类提示不能互相补证。
+    // 仅连续的台词菱形缩短间隔。切换到黑屏旁白时仍等待 1.2 秒，两类提示不能互相补证。
     private fun advancePrompt(tick: FeatureTick, area: ImageRegion, start: Long, actions: ActionEmitter, quick: Boolean) {
         val until = confirmPromptUntil
         confirmPromptUntil = 0L
         val narration = findNarrationContinue(area)
         val spoken = narration == null
+        if (!spoken && start < nextNarrationTap) return
         val target = narration ?: (if (quick) findDialogueContinue(area) else null) ?: return
         tick.gameRecognized = true
         val confirmed = start < until && spoken == previousSpokenLine
@@ -248,7 +250,8 @@ class AutoSkipFeature internal constructor(
             validSession() && gameWindow().let { it == GameWindow.GAME || (it == GameWindow.UNKNOWN && confirmed) }
         }
         val (x, y) = target.centerOnNativeCapture()
-        nextPromptTap = start + NARRATION_INTERVAL_MS
+        nextNarrationTap = start + NARRATION_INTERVAL_MS
+        nextPromptTap = if (spoken) start + DIALOGUE_PROMPT_INTERVAL_MS else nextNarrationTap
         actions.emit(ClickAction(x, y, canExecute = valid, onDispatched = { accepted ->
             if (accepted) {
                 val kind = if (spoken) "对话菱形" else "黑屏旁白"
@@ -261,6 +264,7 @@ class AutoSkipFeature internal constructor(
         private val RETRY_SCALES = doubleArrayOf(0.88, 1.12)
         const val TASK_NAME = "AutoSkip"
         private const val OPTION_CLICK_COOLDOWN_MS = 400L
+        private const val DIALOGUE_PROMPT_INTERVAL_MS = 1_050L
         private const val DIALOGUE_GAP_MS = 2_000L
         fun selectTopChatIcon(hits: List<Region>): Region? = hits.minByOrNull { it.y }
     }

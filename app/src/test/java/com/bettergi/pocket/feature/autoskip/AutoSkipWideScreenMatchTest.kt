@@ -18,6 +18,7 @@ import com.bettergi.pocket.recognition.opencv.OpenCvRuntime
 import com.bettergi.pocket.settings.TriggerSettings
 import com.bettergi.pocket.trigger.FeatureTick
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
@@ -178,8 +179,31 @@ class AutoSkipWideScreenMatchTest {
     fun `quick skip still advances lines without choices`() {
         val run = DialogueRun()
         run.menu(daily = false, expedition = false, greeting = false).use { run.tick(it) }
+        assertTrue(run.quickSkipRequested)
         assertEquals(0, run.ocrCalls)
         assertEquals(640 to 570, run.clicks.single().let { it.x to it.y })
+    }
+
+    @Test
+    fun `quick polling only follows fresh dialogue with permission and stops when disabled`() {
+        val run = DialogueRun()
+        fun line(fresh: Boolean = true) {
+            run.menu(daily = false, expedition = false, greeting = false).use { run.tick(it, fresh = fresh) }
+        }
+        run.foreground = false
+        line()
+        assertFalse(run.quickSkipRequested)
+        assertTrue(run.clicks.isEmpty())
+        run.foreground = true
+        line()
+        assertTrue(run.quickSkipRequested)
+        line(fresh = false)
+        assertFalse(run.quickSkipRequested)
+        run.settings = run.settings.copy(quickSkipDialogueEnabled = false)
+        val taps = run.clicks.size
+        line()
+        assertFalse(run.quickSkipRequested)
+        assertEquals(taps, run.clicks.size)
     }
 
     @Test
@@ -195,6 +219,7 @@ class AutoSkipWideScreenMatchTest {
     fun `ordinary story still clicks the top bubble without running OCR`() {
         val run = DialogueRun()
         CaptureContent.fromBgr(loadShotBgr(), NATIVE_WIDTH, NATIVE_HEIGHT, ocrService = run).use { run.tick(it) }
+        assertFalse(run.quickSkipRequested)
         assertEquals(0, run.ocrCalls)
         val click = run.clicks.single()
         assertEquals(1512.0, click.x.toDouble(), 3.0)
@@ -564,16 +589,37 @@ class AutoSkipWideScreenMatchTest {
         fun dialogue() = run.menu(daily = false, expedition = false, greeting = false)
         dialogue().use {
             run.tick(it)
+            assertFalse(run.quickSkipRequested)
             run.tick(it, 120)
         }
         assertTrue(run.clicks.isEmpty())
         dialogue().use { run.tick(it, 120) }
+        assertTrue(run.quickSkipRequested)
         val queued = run.clicks.single().canExecute!!
         assertTrue(queued())
         run.window = GameWindow.OTHER
         assertTrue(!queued())
         dialogue().use { run.tick(it, 120) }
+        assertFalse(run.quickSkipRequested)
         assertEquals(1, run.clicks.size)
+    }
+
+    @Test
+    fun `only consecutive dialogue diamonds use the shorter prompt interval`() {
+        val run = DialogueRun()
+        run.welcome()
+        run.welcome(elapsed = 1_049)
+        assertEquals(1, run.clicks.size)
+        run.welcome(elapsed = 1)
+        assertEquals(2, run.clicks.size)
+        run.narrate(elapsed = 1_199)
+        assertEquals(2, run.clicks.size)
+        run.narrate(elapsed = 1)
+        assertFalse(run.quickSkipRequested)
+        run.narrate(elapsed = 1_199)
+        assertEquals(3, run.clicks.size)
+        run.narrate(elapsed = 1)
+        run.assertTaps(listOf(640 to 555, 640 to 555, 640 to 549, 640 to 549))
     }
 
     @Test
@@ -858,14 +904,17 @@ class AutoSkipWideScreenMatchTest {
             gameWindow = { window },
         )
 
+        var quickSkipRequested = false
+
         fun tick(content: CaptureContent, elapsed: Long = 100L, generation: Long = 0L, fresh: Boolean = true) {
             time += elapsed
             val tick = FeatureTick(content.scale.captureWidth, content.scale.captureHeight, content, fresh, generation)
             feature.onTick(tick, settings, this)
+            quickSkipRequested = tick.quickSkipRequested
         }
 
         // 按手机截图布局构造无历史图案的欢迎语，验证独立的台词继续标记。
-        fun welcome(w: Int = 1280, h: Int = 590, generation: Long = 0, missing: String = "") {
+        fun welcome(w: Int = 1280, h: Int = 590, generation: Long = 0, missing: String = "", elapsed: Long = 100L) {
             val frame = Mat(590, 1280, CvType.CV_8UC3, Scalar(87.0, 65.0, 52.0))
             val gold = Scalar(17.0, 191.0, 252.0)
             val white = Scalar.all(238.0)
@@ -885,7 +934,7 @@ class AutoSkipWideScreenMatchTest {
                 corners.zipWithNext { a, b -> Imgproc.line(frame, a, b, gold, 2) }
             }
             Imgproc.resize(frame, frame, org.opencv.core.Size(w.toDouble(), h.toDouble()))
-            CaptureContent.fromBgr(frame, w, h, ++sequence, this).use { tick(it, generation = generation) }
+            CaptureContent.fromBgr(frame, w, h, ++sequence, this).use { tick(it, elapsed, generation) }
         }
 
         fun narrate(frame: Int = ++sequence, hint: Int = 255, marker: Boolean = true, elapsed: Long = 100) {

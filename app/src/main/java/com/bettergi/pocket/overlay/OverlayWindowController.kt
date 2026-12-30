@@ -108,7 +108,7 @@ class OverlayWindowController(
         override fun onLowMemory() = Unit
     }
 
-    private var rootView: View? = null
+    private var rootView: OverlayRootLayout? = null
     private var bubbleView: View? = null
     private var panelView: View? = null
     private var statusDot: View? = null
@@ -173,7 +173,8 @@ class OverlayWindowController(
         }
     }
 
-    private val idleFadeRunnable = Runnable { fadeBubble(IDLE_ALPHA) }
+    private data class IdleDock(val x: Int, val y: Int, val right: Boolean, val bottom: Boolean)
+    private var idleDock: IdleDock? = null
     private var a11yWarningReady = false
     private var loggedA11yState: AccessibilityServiceHealth.State? = null
     private val refreshA11ySoon = Runnable { refreshStatus() }
@@ -273,7 +274,7 @@ class OverlayWindowController(
         themedContext = OverlayUi.context(context)
         overlayDensity = context.resources.configuration.densityDpi
         overlayFontScale = context.resources.configuration.fontScale.coerceAtMost(1.3f)
-        val root = LayoutInflater.from(themedContext).inflate(R.layout.overlay_window, null)
+        val root = LayoutInflater.from(themedContext).inflate(R.layout.overlay_window, null) as OverlayRootLayout
         bubbleView = root.findViewById(R.id.overlay_bubble)
         panelView = root.findViewById(R.id.overlay_panel)
         statusDot = root.findViewById(R.id.overlay_status_dot)
@@ -314,6 +315,16 @@ class OverlayWindowController(
             if (Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
         setupDragAndClick(bubbleView!!, lp) { setExpanded(true) }
+        root.onIdle = { dockWhenIdle(root, lp) }
+        root.findViewById<View>(R.id.overlay_idle_handle).setOnClickListener { handle ->
+            val dock = idleDock ?: return@setOnClickListener
+            idleDock = null
+            handle.visibility = View.GONE
+            lp.x = dock.x
+            lp.y = dock.y
+            root.restartIdleTimer()
+            setExpanded(true)
+        }
         setupDrag(root.findViewById(R.id.overlay_header), lp, snapOnRelease = false)
         root.findViewById<View>(R.id.overlay_collapse).setOnClickListener { setExpanded(false) }
         root.setOnTouchListener { _, event -> if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) { collapseOnOutsideTouch(); true } else false }
@@ -416,7 +427,7 @@ class OverlayWindowController(
         logExpanded = mode == 2; setLogWindowVisible(mode != 0, persist = false)
         settingsRepository.addListener(settingsListener); startScreenWatch(); a11yWarningReady = false; registerA11yReceiver()
         mainHandler.postDelayed(refreshA11ySoon, 400); mainHandler.postDelayed(refreshA11yLater, 2000)
-        root.post { resizePanel(); rememberScreen(); clampToScreen(lp); if (!expanded) snapToEdge(lp, false); scheduleIdleFade() }
+        root.post { resizePanel(); rememberScreen(); clampToScreen(lp); if (!expanded) snapToEdge(lp, false) }
         refreshPathingAction()
     }
 
@@ -528,7 +539,8 @@ class OverlayWindowController(
         BaiduAnalytics.pageEnd(BaiduAnalytics.PAGE_OVERLAY_PANEL)
         stopScreenWatch()
         unregisterA11yReceiver()
-        mainHandler.removeCallbacks(idleFadeRunnable)
+        rootView?.onIdle = null
+        idleDock = null
         mainHandler.removeCallbacks(clearTalkingRunnable)
         mainHandler.removeCallbacks(statusTick)
         mainHandler.removeCallbacks(refreshA11ySoon)
@@ -646,7 +658,6 @@ class OverlayWindowController(
             refreshLaunchHint()
             // 从系统设置返回时，悬浮窗不会收到 Activity.onResume。展开时重新查实际连接。
             refreshStatus()
-            mainHandler.removeCallbacks(idleFadeRunnable)
             panel.alpha = 0f
             panel.scaleX = 0.84f
             panel.scaleY = 0.84f
@@ -709,7 +720,6 @@ class OverlayWindowController(
                 .withEndAction {
                     transforming = false
                     params?.let { snapToEdge(it, animate = true) }
-                    scheduleIdleFade()
                 }
                 .start()
         }
@@ -1284,7 +1294,6 @@ class OverlayWindowController(
                     startY = lp.y
                     touchX = event.rawX
                     touchY = event.rawY
-                    wakeBubble()
                     dragHandle.animate().scaleX(0.92f).scaleY(0.92f).setDuration(80).start()
                     true
                 }
@@ -1310,7 +1319,6 @@ class OverlayWindowController(
                         persistPosition(lp)
                         snapToEdge(lp, animate = true)
                     }
-                    if (!expanded) scheduleIdleFade()
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
@@ -1319,7 +1327,6 @@ class OverlayWindowController(
                         persistPosition(lp)
                         snapToEdge(lp, animate = true)
                     }
-                    if (!expanded) scheduleIdleFade()
                     true
                 }
                 else -> false
@@ -1380,25 +1387,37 @@ class OverlayWindowController(
     }
 
     private fun persistPosition(lp: WindowManager.LayoutParams) {
+        if (idleDock != null) return
         prefs.edit().putInt(KEY_X, lp.x).putInt(KEY_Y, lp.y).apply()
     }
 
-    private fun wakeBubble() {
-        mainHandler.removeCallbacks(idleFadeRunnable)
-        fadeBubble(1f)
-    }
-
-    private fun scheduleIdleFade() {
-        mainHandler.removeCallbacks(idleFadeRunnable)
-        if (!expanded) {
-            mainHandler.postDelayed(idleFadeRunnable, IDLE_DELAY_MS)
+    private fun dockWhenIdle(root: OverlayRootLayout, lp: WindowManager.LayoutParams) {
+        if (idleDock != null) return
+        if (transforming) {
+            root.restartIdleTimer()
+            return
         }
+        snapAnimator?.cancel()
+        val safe = safeBounds()
+        val dock = IdleDock(lp.x, lp.y, lp.x + root.width / 2 > safe.centerX(),
+            lp.y + root.height / 2 > safe.centerY())
+        idleDock = dock
+        if (expanded) BaiduAnalytics.pageEnd(BaiduAnalytics.PAGE_OVERLAY_PANEL)
+        expanded = false
+        // 隐藏原控件，让窗口的触摸区域也缩到箭头大小。
+        panelView?.visibility = View.GONE
+        bubbleView?.visibility = View.GONE
+        positionIdleHandle(root, lp, dock)
     }
 
-    private fun fadeBubble(alpha: Float) {
-        val bubble = bubbleView ?: return
-        if (expanded || bubble.visibility != View.VISIBLE) return
-        bubble.animate().alpha(alpha).setDuration(220).start()
+    private fun positionIdleHandle(root: View, lp: WindowManager.LayoutParams, dock: IdleDock) {
+        val safe = safeBounds()
+        val handle = root.findViewById<View>(R.id.overlay_idle_handle)
+        handle.scaleX = if (dock.right) -1f else 1f
+        handle.visibility = View.VISIBLE
+        lp.x = if (dock.right) (safe.right - handle.layoutParams.width).coerceAtLeast(safe.left) else safe.left
+        lp.y = if (dock.bottom) (safe.bottom - handle.layoutParams.height).coerceAtLeast(safe.top) else safe.top
+        updateLayout(lp)
     }
 
     private fun startScreenWatch() {
@@ -1427,14 +1446,16 @@ class OverlayWindowController(
         if (!force && screen.first == lastScreenW && screen.second == lastScreenH) return
         snapAnimator?.cancel()
         root.post {
+            if (root !== rootView) return@post
             resizePanel()
             rememberScreen()
             val lp = params ?: return@post
-            clampToScreen(lp)
-            if (!expanded) {
-                snapToEdge(lp, animate = false)
+            val dock = idleDock
+            if (dock != null) {
+                positionIdleHandle(root, lp, dock)
             } else {
-                persistPosition(lp)
+                clampToScreen(lp)
+                if (!expanded) snapToEdge(lp, animate = false) else persistPosition(lp)
             }
             clampLogWindows()
             logHandleParams?.let { persistLogPosition(it) }
@@ -1476,8 +1497,6 @@ class OverlayWindowController(
         private const val KEY_LOG_Y = "log_y"
         private const val KEY_LOG_VISIBLE = "log_visible"
         private const val KEY_STATUS_MODE = "status_mode"
-        private const val IDLE_ALPHA = 0.62f
-        private const val IDLE_DELAY_MS = 2400L
         private const val TALKING_HOLD_MS = 2000L
         private const val MAX_LOG_LINES = 200
     }

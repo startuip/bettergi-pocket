@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" android:id="@+id/overlay_root" android:layout_width="wrap_content" android:layout_height="wrap_content">
+<com.bettergi.pocket.overlay.OverlayRootLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" android:id="@+id/overlay_root" android:layout_width="wrap_content" android:layout_height="wrap_content">
+    <ImageView android:id="@+id/overlay_idle_handle"
+        android:layout_width="24dp" android:layout_height="44dp"
+        android:background="@drawable/bg_pocket_window" android:alpha="0.65"
+        android:src="@drawable/ic_ui_chevron_right" android:scaleType="center"
+        android:contentDescription="展开更好的原神悬浮窗" android:visibility="gone"/>
     <FrameLayout android:id="@+id/overlay_bubble" android:layout_width="48dp" android:layout_height="48dp" android:contentDescription="更好的原神悬浮球">
         <View android:layout_width="46dp" android:layout_height="46dp" android:layout_gravity="center" android:background="@drawable/bg_overlay_bubble_shadow" android:translationY="2dp"/>
         <ImageView android:id="@+id/overlay_bubble_icon" android:layout_width="49dp" android:layout_height="49dp" android:layout_gravity="center" android:importantForAccessibility="no" android:scaleType="fitCenter" android:src="@drawable/ic_overlay_bubble"/>
@@ -120,4 +125,4 @@
             </LinearLayout>
         </ScrollView>
     </LinearLayout>
-</FrameLayout>
+</com.bettergi.pocket.overlay.OverlayRootLayout>

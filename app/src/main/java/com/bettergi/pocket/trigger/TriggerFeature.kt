@@ -18,6 +18,8 @@ class FeatureTick @JvmOverloads constructor(
 ) {
     // 只用于停止横屏恢复检测，不能据此放行点击。
     internal var gameRecognized = false
+    // 只缩短本帧快跳后的下一次等待，不跨帧保存。
+    internal var quickSkipRequested = false
 }
 
 // OCR 完成和主线程派发手势都可能晚于旋转。即使切回相同尺寸，也不能再用旧坐标。
